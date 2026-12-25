@@ -136,6 +136,32 @@ describe("lintRls — P9: using(true) with no role gate is RLS-off for anon too"
   });
 });
 
+describe("lintRls — quoted table names are linted like plain ones", () => {
+  it("flags a quoted table with no RLS (P1)", () => {
+    const result = lintRls(`CREATE TABLE "public"."users" ("id" uuid PRIMARY KEY);`);
+    expect(result.failed).toBe(true);
+    expect(result.violations.find((v) => v.rule === "P1")?.table).toBe("users");
+  });
+
+  it("flags an open policy on a quoted table (P9) and sees that RLS is on", () => {
+    const sql = `
+      CREATE TABLE IF NOT EXISTS "public"."notes" ("id" uuid PRIMARY KEY);
+      ALTER TABLE "public"."notes" ENABLE ROW LEVEL SECURITY;
+      CREATE POLICY "open to all" ON "public"."notes" FOR ALL USING (true) WITH CHECK (true);
+    `;
+    expect(rules(sql)).toEqual(["P9"]);
+  });
+
+  it("does NOT flag P9 when the policy is gated on a quoted service_role", () => {
+    const sql = `
+      CREATE TABLE "public"."notes" ("id" uuid PRIMARY KEY);
+      ALTER TABLE "public"."notes" ENABLE ROW LEVEL SECURITY;
+      CREATE POLICY "service only" ON "public"."notes" FOR ALL TO "service_role" USING (true) WITH CHECK (true);
+    `;
+    expect(rules(sql)).toEqual([]);
+  });
+});
+
 describe("lintRls — the hardened fixture is clean", () => {
   it("finds ZERO error-severity violations on safe-rls.sql", () => {
     const result = lintRls(fixture("safe-rls.sql"));

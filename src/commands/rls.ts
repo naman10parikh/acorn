@@ -23,6 +23,12 @@ export function rlsCommand(): Command {
     .description("flag every public.* table without RLS; unwrapped auth.uid(); missing WITH CHECK; recursion risk; missing predicate index (P1-P9)")
     .action((path: string, opts: { json?: boolean }) => {
       const files = collectSql(path);
+      if (files.length === 0) {
+        // Nothing was linted, so never report a pass.
+        process.stderr.write(`acorn rls lint: no .sql files directly in ${path} (subfolders are not searched)\n`);
+        process.exitCode = 2;
+        return;
+      }
       const all: Violation[] = [];
       for (const f of files) all.push(...lintRls(readFileSync(f, "utf8")).violations);
       const code = renderLint(toResult(all), { json: opts.json, label: `rls lint (${files.length} file${files.length === 1 ? "" : "s"})` });

@@ -133,7 +133,7 @@ export function runSchemaFlow(input: SchemaFlowInput, stream: NodeJS.WritableStr
         status: applied ? "ok" : "deferred",
         detail: applied
           ? `applying to the configured branch/dev DB via the sandbox harness (E3). BRANCH/DEV ONLY — the agent cred cannot write to prod (SCENARIO #8).`
-          : `deferred — no branch/dev DATABASE_URL (or --dry-run). The live apply (provision → migrate → merge/destroy) is the sandbox component (E3); run \`acorn provision\` or the acceptance CI job. Not a fake apply.`,
+          : `deferred — no branch/dev DATABASE_URL (or --dry-run, or no --apply). The live apply (provision → migrate → merge/destroy) is the sandbox component (E3); run \`acorn provision\` or the acceptance CI job. Not a fake apply.`,
         model: null,
       },
       stream,

@@ -189,7 +189,7 @@ async function apiEvals(res) {
 /** Ask the employee — run a $0/no-key acorn verb against a user brief/SQL. */
 async function apiAsk(res, body) {
   let payload;
-  try { payload = JSON.parse(body || "{}"); } catch { return sendErr(res, 400, "invalid JSON body"); }
+  try { payload = JSON.parse(body || "{}") ?? {}; } catch { return sendErr(res, 400, "invalid JSON body"); }
   const mode = String(payload.mode || "brain");
   const input = String(payload.input || "").slice(0, 8000);
   if (!input.trim()) return sendErr(res, 400, "empty input");
@@ -200,6 +200,10 @@ async function apiAsk(res, body) {
     return sendJson(res, { mode, ok: r.code === 0, output: r.stdout || r.stderr });
   }
   if (mode === "rls-lint") {
+    // never lint a cut-off script: a clean verdict on the first part would hide a violation in the rest.
+    if (String(payload.input).length > input.length) {
+      return sendErr(res, 413, `SQL is over ${input.length} characters — run \`acorn rls lint <file.sql>\` instead`);
+    }
     // write the SQL to a temp file the CLI can read, lint it, return the JSON verdict.
     const tmp = join(REPO, "eval", `_tmp_ask_${Date.now()}.sql`);
     try {
@@ -224,7 +228,8 @@ async function apiAsk(res, body) {
 
 // ---- router ------------------------------------------------------------------
 const server = createServer((req, res) => {
-  const url = new URL(req.url, `http://localhost:${PORT}`);
+  let url;
+  try { url = new URL(req.url, `http://localhost:${PORT}`); } catch { return sendErr(res, 400, "bad request URL"); }
   const path = url.pathname;
   const qp = url.searchParams;
 

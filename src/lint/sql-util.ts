@@ -20,7 +20,8 @@ export interface Statement {
  * Replace the *contents* of `'...'` strings, `$tag$...$tag$` dollar-quoted bodies, `"..."` quoted
  * identifiers, line comments (`-- ...`) and block comments (slash-star ... star-slash) with spaces of
  * equal length. Length-preserving so downstream line/offset math stays valid. Keeps the delimiters'
- * surrounding structure intact enough for statement splitting.
+ * surrounding structure intact enough for statement splitting. A plain quoted table name (after TABLE, ON,
+ * EXISTS, ONLY or a schema dot) or role name (after TO) is kept, because the table and policy rules need it.
  */
 export function stripNoise(sql: string): string {
   let out = "";
@@ -94,6 +95,13 @@ export function stripNoise(sql: string): string {
     }
     // double-quoted identifier "..."
     if (c === '"') {
+      const close = sql.indexOf('"', i + 1);
+      const name = close === -1 ? "" : sql.slice(i + 1, close);
+      if (/^\w+$/.test(name) && /(?:\b(?:table|exists|only|on|to)\s+|\.)$/i.test(out.slice(-64))) {
+        out += `"${name}"`;
+        i = close + 1;
+        continue;
+      }
       out += '"';
       i++;
       while (i < n && sql[i] !== '"') {

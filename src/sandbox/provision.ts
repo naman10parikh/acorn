@@ -42,7 +42,8 @@ export function prodGuard(databaseUrl: string | undefined, opts?: { devOverride?
   const url = databaseUrl.toLowerCase();
 
   // Hard refuse on any explicit production marker, even if a dev override is set (belt + suspenders).
-  if (/\bprod\b|production|\bprd\b/.test(url)) {
+  // `_` is a word character, so `\bprod\b` would miss `app_prod`: only a letter or digit may join the marker.
+  if (/(?<![a-z0-9])(?:prod|prd)(?![a-z0-9])|production/.test(url)) {
     return { allowed: false, reason: "DATABASE_URL contains a production marker (prod/production) — acorn refuses to mutate production (SCENARIO #8). Use a branch/dev DB." };
   }
 

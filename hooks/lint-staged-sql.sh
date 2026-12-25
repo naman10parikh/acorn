@@ -34,9 +34,14 @@ if [ "$#" -gt 0 ]; then
 else
   # pre-commit mode → staged *.sql (Added/Copied/Modified/Renamed)
   if command -v git >/dev/null 2>&1 && git -C "$repo_root" rev-parse --git-dir >/dev/null 2>&1; then
-    while IFS= read -r f; do
-      [ -n "$f" ] && [ -f "$repo_root/$f" ] && files+=("$repo_root/$f")
-    done < <(git -C "$repo_root" diff --cached --name-only --diff-filter=ACMR -- '*.sql' 2>/dev/null || true)
+    # Lint the STAGED content (what the commit will hold), not the working copy, which may differ.
+    staged_dir="$(mktemp -d)"
+    trap 'rm -rf "$staged_dir"' EXIT
+    while IFS= read -r -d '' f; do
+      mkdir -p "$staged_dir/$(dirname "$f")"
+      git -C "$repo_root" show ":0:$f" > "$staged_dir/$f"
+      files+=("$staged_dir/$f")
+    done < <(git -C "$repo_root" diff --cached --name-only -z --diff-filter=ACMR -- '*.sql' 2>/dev/null || true)
   fi
 fi
 

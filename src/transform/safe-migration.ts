@@ -66,8 +66,8 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   }
 
   // ADD FOREIGN KEY → NOT VALID + VALIDATE (P10)
-  if (/\badd\s+(?:constraint\s+\w+\s+)?foreign\s+key\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
-    const name = constraintName(raw);
+  if (/\badd\s+(?:constraint\s+(?:"[^"]*"|\w+)\s+)?foreign\s+key\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
+    const name = /\badd\s+constraint\b/i.test(s) ? constraintName(raw) : "";
     const table = alterTarget(raw);
     notes.push("ADD FOREIGN KEY split into NOT VALID + VALIDATE (P10).");
     if (name) {
@@ -80,7 +80,7 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   if (/\balter\s+column\b/i.test(s) && /\bset\s+not\s+null\b/i.test(s)) {
     const table = alterTarget(raw);
     const col = columnFromSetNotNull(raw);
-    const cname = `${stripSchema(table)}_${col}_not_null`;
+    const cname = `${stripSchema(table)}_${col.replace(/"/g, "")}_not_null`;
     notes.push(`SET NOT NULL rewritten as CHECK NOT VALID → VALIDATE → SET NOT NULL (P10 — PG12+ then skips the table scan).`);
     return [
       `ALTER TABLE ${table} ADD CONSTRAINT ${cname} CHECK (${col} IS NOT NULL) NOT VALID;`,
@@ -90,7 +90,8 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   }
 
   // ALTER COLUMN TYPE → an expand/contract scaffold (cannot be auto-rewritten safely; emit the plan) (P11)
-  if (/\balter\s+column\b/i.test(s) && /\b(set\s+data\s+)?type\b/i.test(s)) {
+  // TYPE must follow the column name: a column that is itself named `type` is not a type change.
+  if (/\balter\s+column\s+(?:(?:"[^"]*")+|[^\s"]+)\s+(?:set\s+data\s+)?type\b/i.test(s)) {
     const table = alterTarget(raw);
     notes.push("ALTER COLUMN TYPE replaced with an expand/contract scaffold (P11 — a bare type change rewrites the table under AccessExclusive).");
     return [
@@ -136,7 +137,7 @@ function stripLeadingComments(raw: string): string {
 }
 
 function alterTarget(sql: string): string {
-  const m = /\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?([a-zA-Z0-9_."]+)/i.exec(sql);
+  const m = /\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?((?:"[^"]*"|[\w.])+)/i.exec(sql);
   return m ? m[1] : "<table>";
 }
 
@@ -145,13 +146,13 @@ function stripSchema(t: string): string {
 }
 
 function constraintName(sql: string): string {
-  const m = /\badd\s+constraint\s+([a-zA-Z0-9_"]+)/i.exec(sql);
+  const m = /\badd\s+constraint\s+((?:"[^"]*")+|\w+)/i.exec(sql);
   return m ? m[1] : "<constraint>";
 }
 
 function columnFromSetNotNull(sql: string): string {
   const m = /\balter\s+column\s+([a-zA-Z0-9_"]+)/i.exec(sql);
-  return m ? m[1].replace(/"/g, "") : "<col>";
+  return m ? m[1] : "<col>"; // keep the quotes: Postgres folds an unquoted name to lower case
 }
 
 function renameParts(sql: string): { table: string; from: string; to: string } {

@@ -90,8 +90,8 @@ export function schemaCommand(): Command {
         return;
       }
       const provider = (["supabase", "neon", "postgres"].includes(opts.provider) ? opts.provider : "supabase") as Provider;
-      // --dry-run (or no --apply and no DB) runs the deterministic chain only and reports the apply precondition.
-      const dryRun = opts.dryRun === true || (!opts.apply && !process.env.DATABASE_URL);
+      // --dry-run (or no --apply) runs the deterministic chain only and reports the apply step as deferred.
+      const dryRun = opts.dryRun === true || !opts.apply;
 
       process.stdout.write(chalk.bold(`acorn schema (provider: ${provider}) — routing loop:\n`));
       const result = runSchemaFlow({ brief, provider, dryRun, databaseUrl: process.env.DATABASE_URL });

@@ -32,7 +32,7 @@ export function lintMigration(sql: string): LintResult {
       violations.push(mk("P10", st.line, "error", "AccessExclusive",
         `Bare 'ADD CONSTRAINT ... CHECK' validates against every existing row under AccessExclusive (a full scan you can't cancel — 84M rows = 4h12m/$52,400). Use 'ADD CONSTRAINT ... CHECK (...) NOT VALID;' then a separate 'VALIDATE CONSTRAINT' (run 'acorn migration safe' to rewrite).`));
     }
-    if (/\badd\s+(?:constraint\s+\w+\s+)?foreign\s+key\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
+    if (/\badd\s+(?:constraint\s+(?:\w+|"[^"]*")\s+)?foreign\s+key\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
       sawHotDdl = true;
       violations.push(mk("P10", st.line, "error", "AccessExclusive",
         `Bare 'ADD ... FOREIGN KEY' validates immediately under AccessExclusive. Add it 'NOT VALID' then 'VALIDATE CONSTRAINT' separately (weaker ShareUpdateExclusive, reads/writes continue).`));

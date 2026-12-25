@@ -36,6 +36,11 @@ describe("lintMigration — P10: bare ADD CONSTRAINT CHECK validates under Acces
     expect(rules(sql)).toContain("P10");
   });
 
+  it("flags a bare ADD FOREIGN KEY with a quoted constraint name", () => {
+    const sql = `ALTER TABLE "orders" ADD CONSTRAINT "orders_user_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id");`;
+    expect(rules(sql)).toEqual(["P10", "P14"]);
+  });
+
   it("does NOT flag P10 when the constraint is added NOT VALID", () => {
     const sql = `SET lock_timeout = '3s';\nALTER TABLE public.orders ADD CONSTRAINT c CHECK (amount > 0) NOT VALID;`;
     expect(rules(sql)).not.toContain("P10");

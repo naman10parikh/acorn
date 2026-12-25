@@ -54,26 +54,36 @@ db_url="${DATABASE_URL:-}"
 # production URL (host `branch.acme-prod.com`, db-name `main_branch`) collided with it and was let through
 # (adversary finding #2). So: (a) only the compound branch markers below count — a lone `branch` segment is
 # no longer a safe signal, and (b) a `prod`/`production` marker ALWAYS wins and forces a block (see below).
+url_looks_dev() {
+  # A production marker overrides every AUTO-detected safe signal (localhost/branch heuristics).
+  if printf '%s' "$1" | grep -Eqi '(^|[^a-z])(prod|production)([^a-z]|$)'; then
+    return 1
+  fi
+  case "$1" in
+    *localhost*|*127.0.0.1*|*'::1'*|*.local*|*.local:*) return 0 ;;
+  esac
+  # Unambiguous branch markers only (compound delimiters), so `*-prod*` hosts/db-names don't match.
+  printf '%s' "$1" | grep -Eqi '(-branch-|_branch_|/branch_|[/_-]acorn_branch([^a-z]|$))'
+}
+
 is_safe=0
-case "$db_url" in
-  *localhost*|*127.0.0.1*|*'::1'*|*.local*|*.local:*) is_safe=1 ;;
-esac
-# Unambiguous branch markers only (compound delimiters), so `*-prod*` hosts/db-names don't match.
-if printf '%s' "$db_url" | grep -Eqi '(-branch-|_branch_|/branch_|[/_-]acorn_branch([^a-z]|$))'; then
+if url_looks_dev "$db_url"; then
   is_safe=1
 fi
+# A target written in the command itself (`DATABASE_URL=... drizzle-kit push`, `--url ...`) wins over the
+# environment when the command runs, so each one must look dev/local too.
+inline_urls="$(printf '%s' "$command_str" | grep -Eo '(DATABASE_URL=|--url[= ]+)[^[:space:]]*' || true)"
+if [ -n "$inline_urls" ]; then
+  while IFS= read -r inline_url; do
+    url_looks_dev "$inline_url" || is_safe=0
+  done <<< "$inline_urls"
+fi
+
+# The two explicit env opt-ins (ACORN_DEV_DB / ACORN_ALLOW_PUSH) remain the only deliberate way to push past
+# a prod-looking URL — they are applied last so a deliberate override still wins, but an incidental
+# `branch` token in a `*prod*` URL does not.
 case "${ACORN_DEV_DB:-}" in 1|true|TRUE|yes|YES) is_safe=1 ;; esac
 case "${ACORN_ALLOW_PUSH:-}" in 1|true|TRUE|yes|YES) is_safe=1 ;; esac
-
-# A production marker overrides every AUTO-detected safe signal (localhost/branch heuristics). The two
-# explicit env opt-ins (ACORN_DEV_DB / ACORN_ALLOW_PUSH) remain the only deliberate way to push past a
-# prod-looking URL — they are re-applied here so a deliberate override still wins, but an incidental
-# `branch` token in a `*prod*` URL no longer does.
-if printf '%s' "$db_url" | grep -Eqi '(^|[^a-z])(prod|production)([^a-z]|$)'; then
-  is_safe=0
-  case "${ACORN_DEV_DB:-}" in 1|true|TRUE|yes|YES) is_safe=1 ;; esac
-  case "${ACORN_ALLOW_PUSH:-}" in 1|true|TRUE|yes|YES) is_safe=1 ;; esac
-fi
 
 if [ "$is_safe" -eq 1 ]; then
   exit 0   # dev/branch/local — push is allowed there

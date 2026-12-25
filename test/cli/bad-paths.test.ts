@@ -67,6 +67,14 @@ describe("acorn CLI — graceful errors on bad input (no raw fs stack traces)", 
     expect(out.stderr).toMatch(/empty brief/i);
   });
 
+  it("rls test, vector recall and migration ledger-backfill never exit 0 while they only print instructions, even with DATABASE_URL set", () => {
+    const env = { ...process.env, DATABASE_URL: "postgresql://u:pw@127.0.0.1:1/db" };
+    for (const args of [["rls", "test", "no-such-file.sql"], ["vector", "recall", "documents"], ["migration", "ledger-backfill", "dump.sql"]]) {
+      const res = spawnSync("node", [BIN, ...args], { encoding: "utf8", env });
+      expect(res.status, args.join(" ")).toBe(2);
+    }
+  });
+
   // Positive control: a REAL file still lints (the guard didn't break the happy path).
   it("migration lint <real safe file> → exit 0 (guard preserves the happy path)", () => {
     const f = join(mkdtempSync(join(tmpdir(), "acorn-ok-")), "ok.sql");

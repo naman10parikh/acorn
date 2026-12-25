@@ -1,5 +1,5 @@
 {
-  "_comment": "acorn golden-task manifest (E1). Each task is a real BATTLE-TESTED-SCENARIOS incident turned into a binary assertion. `hamel` = L1 (structural, $0, no DB) | L2 (behavioral) | L1+L2. `ci_blocking` gates merge. `needs_db` = requires a live Postgres (CI's supabase/postgres service; locally → skip-with-precondition, NEVER a fake pass). `kind` selects the runner check in eval.py. Mapped to PLAN §6 G1-G15.",
+  "_comment": "acorn golden-task manifest (E1). Each task is a real BATTLE-TESTED-SCENARIOS incident turned into a binary assertion. `hamel` = L1 (structural, $0, no DB) | L2 (behavioral) | L1+L2. `ci_blocking` gates merge. `needs_db` = has a live-database half that eval.py does not run yet, so the task reports skip, NEVER a fake pass. `kind` selects the runner check in eval.py. Mapped to PLAN §6 G1-G15.",
   "tasks": [
     {
       "id": "G1",

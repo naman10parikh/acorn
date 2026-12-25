@@ -90,7 +90,7 @@ npx -y -p github:naman10parikh/acorn acorn --help
 
 </details>
 
-Codex, Cursor, OpenCode, GitHub Copilot and other agents read [AGENTS.md](AGENTS.md); Claude Code reads [CLAUDE.md](CLAUDE.md) and Gemini CLI reads [GEMINI.md](GEMINI.md), which import it. [llms.txt](llms.txt) maps every surface for agents that read first.
+Codex, Cursor, OpenCode, GitHub Copilot and other agents read [AGENTS.md](AGENTS.md); Gemini CLI reads [GEMINI.md](GEMINI.md), which imports it. Claude Code reads [CLAUDE.md](CLAUDE.md), which stands on its own. [llms.txt](llms.txt) maps every surface for agents that read first.
 <!-- fleet:use:end -->
 
 ## Quick start
@@ -113,11 +113,11 @@ node dist/index.js brain search "filtered ANN over-filter"
 pnpm test && python3 eval/eval.py --l1-only
 ```
 
-Without a database, `schema` derives 4 tables (orgs, members, tickets, messages), writes the migration and the RLS
-policies, and its self-check finds 0 errors. It applies nothing until you pass `--apply` with a branch or dev
-`DATABASE_URL`. `rls lint` flags the table that has no RLS and exits 1. `migration safe` rewrites a bare `CHECK`
-into `NOT VALID` plus `VALIDATE`, with a `lock_timeout`. `pnpm test` passes 74 tests (6 more need a live database),
-and the L1 eval passes all 12 house rules.
+Without a database, `schema` derives 4 tables (orgs, members, tickets, messages), generates the migration and the RLS
+policies, and its self-check finds 0 errors. It does not print the SQL: add `--apply` to write it to
+`migrations/0001_acorn_schema.sql`. It reaches a database only when `DATABASE_URL` is a local, branch or dev address. `rls lint` flags the table that has no RLS and exits 1. `migration safe` rewrites a bare `CHECK`
+into `NOT VALID` plus `VALIDATE`, with a `lock_timeout`. `pnpm test` runs the unit, command line, MCP and chaos tests; tests that need a live
+database skip without one. The L1 eval runs 12 checks on Acorn's output, which do not cover all 12 house rules.
 
 ## How it works
 
@@ -128,7 +128,7 @@ acorn schema "a multi-tenant helpdesk: orgs have members; members file tickets; 
   --provider supabase --apply --verify-rls
 ```
 
-It applies the migrations to a fresh database and verifies RLS with tests run as `authenticated` and `anon`. It
+It applies the migrations to a fresh database and checks that `anon` can read no rows from one table. Separate integration tests check signed-in tenant isolation as `authenticated`. It
 never verifies in the Supabase SQL Editor, which runs as `postgres` and bypasses RLS. That mistake let the anon key
 read data in 170 apps (CVE-2025-48757). CI runs the test on every push against a pinned `supabase/postgres`
 container ([`acceptance.yml`](.github/workflows/acceptance.yml)), along with the golden tasks.
@@ -147,9 +147,10 @@ container ([`acceptance.yml`](.github/workflows/acceptance.yml)), along with the
 | Health and feature detection | `acorn doctor` |
 | Search the expertise brain | `acorn brain search "<q>"` |
 
-`acorn --help` lists every command; lint and doctor accept `--json`.
+`acorn --help` lists every command; lint and doctor accept `--json`. Today `rls test`, `vector recall` and
+`migration ledger-backfill` only print guidance; they check nothing.
 
-**The MCP server.** Acorn ships its own MCP server, `acorn-mcp`, with 12 tools, one per CLI verb, so a sibling
+**The MCP server.** Acorn ships its own MCP server, `acorn-mcp`, with 12 tools that cover most CLI verbs, so a sibling
 agent can call `acorn_rls_lint` over JSON-RPC. The lints are deterministic SQL checks: no model and no API key.
 The root [`.mcp.json`](.mcp.json) starts it from GitHub, and the A2A card is at
 [`.well-known/agent.json`](.well-known/agent.json). Started from GitHub, the server reads a path only inside its
@@ -175,7 +176,7 @@ its proposal as an artifact for a person to review. It never applies or merges a
 turns it red.
 
 **Boundary.** Acorn owns the schema, migrations, RLS and the data layer only. It emits the migration, the RLS
-policy, the typed schema and the connection-string contract; it does not write the app that consumes them (that
+policy and the connection-string contract; it does not write the app that consumes them (that
 is turbo's backend and pixel's web). No agent path of acorn writes to a production database.
 
 <!-- fleet:anatomy:start -->

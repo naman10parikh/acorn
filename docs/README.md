@@ -102,7 +102,7 @@ Nothing is applied or merged by the loop. The model half of the loop is not buil
 **How do I run its tests or evals?**
 Run `pnpm build`, then `pnpm test` for the Vitest suites in [test/](../test/).
 Run `python3 eval/eval.py --l1-only` for the 12 house-rule checks, which need no database.
-Run `python3 eval/eval.py` for all 15 golden tasks. Tasks that need a database skip with a stated reason when `DATABASE_URL` is unset.
+Run `python3 eval/eval.py` for all 15 golden tasks. The six tasks that need a database run their text checks only and report a skip, even when `DATABASE_URL` is set.
 Run `python3 eval/judge.py --selftest` to check its scorer against 16 hand-labelled migration examples.
 
 **What does it not do?**

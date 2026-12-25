@@ -84,8 +84,8 @@ jobs:
       - name: acorn rls lint migrations/ — 0 violations
         run: node dist/index.js rls lint migrations/ --json
 
-      # ── The eval pyramid (golden tasks incl. G1, Pass^k k>=3) — red-blocking. The needs-DB tasks run for ──
-      # ── REAL here (DATABASE_URL points at the supabase/postgres service), not skipped. ──
+      # ── The eval pyramid (golden tasks incl. G1, Pass^k k>=3), red-blocking. The needs-DB tasks run their ──
+      # ── text checks only and report SKIP; the live proof is `pnpm test` and the acceptance command above. ──
       - name: eval pyramid — golden tasks Pass^k (red-blocking)
         run: python eval/eval.py --pass-k 3
 

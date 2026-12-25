@@ -10,14 +10,14 @@ server** (server name `acorn`, 12 tools, stdio). Read `AGENTS.md` first for how 
 hard rules. Paths are relative to the repository root.
 
 ## Boundary (LOCKED — read before invoking)
-acorn owns **schema / migrations / RLS / the data layer ONLY**. It emits the migration, the RLS policy, the
-typed schema, and the two-connection-string contract — it does **NOT** write application code, query
+acorn owns **schema / migrations / RLS / the data layer ONLY**. It emits the migration, the RLS policy
+and the two-connection-string contract — it does **NOT** write application code, query
 call-sites, API routes, or React (that is turbo's backend + pixel's web). It is not a generic SQL tutor: it
 states opinionated, Energy-default-biased stances and names the disputes it deliberately leaves open.
 
 ## Start here
 - [AGENTS.md](./AGENTS.md): What acorn does, how to invoke its CLI + every MCP tool, the boundary, the 12 house rules, and the REFUSES list.
-- [CLAUDE.md](./CLAUDE.md): Claude Code operating doc — the FOUR THINGS, the currency-rule, test RLS as the un-privileged role, never push to prod.
+- [CLAUDE.md](./CLAUDE.md): Claude Code operating doc: build and test commands, four working habits, the currency rule, test RLS as the un-privileged role, never push to prod.
 - [README.md](./README.md): What acorn is, how to add it to any coding agent in one step, and the quick start.
 
 ## Identity
@@ -27,21 +27,21 @@ states opinionated, Energy-default-biased stances and names the disputes it deli
 - [.well-known/agent.json](./.well-known/agent.json): A2A agent card (name / description / endpoint / capabilities).
 
 ## The CLI command tree (`acorn`) — the employee's hands
-Each verb is also an MCP tool (1:1). Every command exits 0 on success / non-zero on violation; `--json` on lint/doctor.
-- `acorn schema "<brief>"` — brief → tenancy decision + migrations + RLS + typed schema, applied to a fresh ephemeral DB, RLS verified by tests. (THE acceptance command.)
-- `acorn rls {lint,gen,test}` — lint policies (P1-P9), generate the gated 2-policy block, test as `anon`/`authenticated` (NEVER the SQL Editor).
-- `acorn migration {lint,safe,apply,ledger-backfill}` — lint the 5 outage-makers (P10-P15), rewrite to NOT VALID+VALIDATE, apply to a branch, backfill the ORM ledger after a restore.
-- `acorn vector {plan,recall}` — HNSW + halfvec(≥1536) + iterative_scan table/index; measure recall before tuning.
+Most verbs also have an MCP tool. The lints exit 1 on an error-level violation; `--json` on lint/doctor. `rls test`, `vector recall` and `migration ledger-backfill` only print instructions and check nothing.
+- `acorn schema "<brief>"` — brief → tenancy decision + migration and RLS SQL. `--apply` writes the SQL and applies it to a dev DB; `--verify-rls` reads one table as `anon`. (THE acceptance command.)
+- `acorn rls {lint,gen,test}` — lint policies (P1-P9), generate the gated 2-policy block, print how to test as `anon`/`authenticated` (NEVER the SQL Editor).
+- `acorn migration {lint,safe,apply,ledger-backfill}` — lint the 5 outage-makers (P10-P15), rewrite to NOT VALID+VALIDATE, apply to a branch, print how to backfill the ORM ledger after a restore.
+- `acorn vector {plan,recall}` — HNSW + halfvec(≥1536) + iterative_scan table/index; print recall advice.
 - `acorn conn gen` — the mandatory pooled `:6543` (`prepare:false`) + direct `:5432` split.
-- `acorn provision` — agent-provision an ephemeral branch/dev DB → migrate → verify → merge-or-destroy (refuses a prod DATABASE_URL).
-- `acorn backup plan` — PITR/DR plan: monitored WAL gaps, PITR-add-on check, Time-Travel, explicit RPO/RTO + a restore drill.
+- `acorn provision` — check that `DATABASE_URL` is a dev address, or create a Neon branch (`--provider neon` and `NEON_API_KEY`). It never migrates, verifies or deletes.
+- `acorn backup plan` — prints general advice: WAL monitoring, PITR add-on, Time-Travel (Neon), restore drills. No RPO/RTO; the MCP tool returns them.
 - `acorn doctor` — provider PG major (feature-detect `uuidv7`), pgvector version, RLS-coverage %, connection-string sanity.
 - `acorn brain search "<q>"` — BM25 over `brain/*.md` (the Memory component).
 - `acorn --help | --version` — standard.
 
-## The MCP server (`acorn`) — all 12 tools (1:1 with the CLI; stdio; rows untrusted; inspect-tools read-only branch/dev)
-- `acorn_schema` — {brief, provider?, apply?} → {migrations[], policies[], typed_schema, eval_verdict}
-- `acorn_rls_lint` — {sql|path, json?} → {violations:[{rule, table, line, severity}]}
+## The MCP server (`acorn`) — all 12 tools (`migration apply`, `migration ledger-backfill` and `vector recall` are CLI only; stdio; rows untrusted; no tool connects to a database today, so live fields come back null or false)
+- `acorn_schema` — {brief, provider?, apply?} → {provider, tenancy, steps[], applied, precondition} (no SQL)
+- `acorn_rls_lint` — {sql} → {violations:[{rule, table, line, severity}]}
 - `acorn_rls_gen` — {table, tenant_col, auth:"clerk"|"supabase-jwt"} → {policy_sql}
 - `acorn_rls_test` — {sql, as:"anon"|"authenticated"} → {isolated, rows, raised?}
 - `acorn_migration_lint` — {sql, json?} → {outage_risks:[{rule, lock_class, line}]}
@@ -53,7 +53,7 @@ Each verb is also an MCP tool (1:1). Every command exits 0 on success / non-zero
 - `acorn_doctor` — {database_url?} → {pg_major, has_uuidv7, pgvector_version, rls_coverage_pct}
 - `acorn_brain_search` — {query} → {hits:[{file, score, excerpt}]}
 
-Wiring: [.mcp.json](./.mcp.json) — the `acorn` server straight from GitHub (`npx -y -p github:naman10parikh/acorn acorn-mcp`) plus context7, no secret. [.mcp.dev.json](./.mcp.dev.json) — the local build (`node ./dist/mcp/server.js`, with `DATABASE_URL`) and the developer servers.
+Wiring: [.mcp.json](./.mcp.json) — the `acorn` server straight from GitHub (`npx -y -p github:naman10parikh/acorn acorn-mcp`) plus context7, no secret. [.mcp.dev.json](./.mcp.dev.json) — the local build (`node ./dist/mcp/server.js`) and the developer servers.
 
 ## Skills (progressive-disclosure procedures, each citing its brain source)
 - [design-multitenant-schema](./skills/design-multitenant-schema/SKILL.md): the tenancy decision tree + column house-style.
@@ -76,15 +76,15 @@ Wiring: [.mcp.json](./.mcp.json) — the `acorn` server straight from GitHub (`n
 - [brain/TOOL-MATRIX.md](./brain/TOOL-MATRIX.md): default/alt tools + the agent CLI/API/MCP surface.
 
 ## Hooks (the house rules enforced at the repo boundary)
-- [.claude/settings.json](./.claude/settings.json): wiring (PreToolUse · Bash → block `drizzle-kit push` vs a non-dev URL).
+- [.claude/settings.json](./.claude/settings.json): wiring for three PreToolUse guards: the `drizzle-kit push` block, the dangerous-command block and the secrets guard.
 - [hooks/block-prod-push.sh](./hooks/block-prod-push.sh): refuses a `drizzle-kit push` against a prod/unset DATABASE_URL.
 - [hooks/lint-staged-sql.sh](./hooks/lint-staged-sql.sh): runs `acorn migration lint` on staged `*.sql` (flags a bare `CREATE INDEX`, etc.).
 - [hooks/hooks.json](./hooks/hooks.json): the same push guard, shipped to plugin users.
 
 ## Evals, RSI, observability
-- [eval/eval.py](./eval/eval.py): L1 (per house rule) + the ≥10 golden tasks G1-G15 (L2) + Pass^k. [eval/judge.py](./eval/judge.py): the L3 migration-trajectory judge (κ self-test).
-- [.github/workflows/acceptance.yml](./.github/workflows/acceptance.yml): the merge-gating acceptance job — `acorn schema "<helpdesk brief>"` on `supabase/postgres`, RLS verified as `authenticated`.
-- [.github/workflows/rsi.yml](./.github/workflows/rsi.yml) + [workflows/rsi.workflow.js](./workflows/rsi.workflow.js): the nightly deterministic self-improvement loop (tokenless; the Claude half lights with `CLAUDE_CODE_OAUTH_TOKEN`).
+- [eval/eval.py](./eval/eval.py): L1 (12 checks on output, not all 12 house rules) + the ≥10 golden tasks G1-G15 (L2) + Pass^k. [eval/judge.py](./eval/judge.py): the L3 migration-trajectory judge (κ self-test).
+- [.github/workflows/acceptance.yml](./.github/workflows/acceptance.yml): the merge-gating acceptance job — `acorn schema "<helpdesk brief>"` on `supabase/postgres`, one table read as `anon`; the integration tests check isolation as `authenticated`.
+- [.github/workflows/rsi.yml](./.github/workflows/rsi.yml) + [workflows/rsi.workflow.js](./workflows/rsi.workflow.js): the nightly deterministic self-improvement loop (tokenless; the Claude half is not built).
 - [scripts/log-run.mjs](./scripts/log-run.mjs) → [logs/runs.jsonl](./logs/runs.jsonl): every run with model + duration + the **DB verdict** (migration safety class, RLS-coverage %).
 
 ## Plugin + toolkit
@@ -94,4 +94,4 @@ Wiring: [.mcp.json](./.mcp.json) — the `acorn` server straight from GitHub (`n
 
 ## The acceptance test (the bar)
 `acorn schema "a multi-tenant helpdesk: orgs have members; members file tickets; tickets have messages" --provider supabase --apply --verify-rls`
-→ migrations applied on a fresh DB + RLS verified by tests **as the un-privileged role**. Green in CI via `.github/workflows/acceptance.yml`. This is the operational definition of "world's best database employee."
+→ migrations applied on a fresh DB + one table read **as `anon`**, which must see no rows or be denied. Green in CI via `.github/workflows/acceptance.yml`. This is the operational definition of "world's best database employee."

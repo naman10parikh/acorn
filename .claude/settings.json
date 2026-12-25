@@ -1,5 +1,5 @@
 {
-  "$comment": "acorn (CP123 B4) — DB-aware hooks layered ON TOP of the inherited generic harness hooks (.claude/hooks/*). These two matchers are acorn-authored and enforce the house rules at the repo boundary: (1) block `drizzle-kit push` against a non-dev DATABASE_URL [brain/OPINIONS.md §Migrations, SCENARIO #5], (2) lint staged *.sql for the 5 outage-makers [brain/KNOWN-PITFALLS.md P10-P15, EXPERTISE-MAP §3d 'acorn IS that automation'].",
+  "$comment": "acorn (CP123 B4) — DB-aware hooks layered ON TOP of the inherited generic harness hooks (.claude/hooks/*). The first matcher is acorn-authored and enforces a house rule at the repo boundary: block `drizzle-kit push` against a non-dev DATABASE_URL [brain/OPINIONS.md §Migrations, SCENARIO #5]. The other two are the shared dangerous-command and secrets guards. hooks/lint-staged-sql.sh is not wired here: run it by hand before you commit SQL.",
   "hooks": {
     "PreToolUse": [
       {
@@ -8,10 +8,33 @@
           {
             "type": "command",
             "command": "bash \"$CLAUDE_PROJECT_DIR/hooks/block-prod-push.sh\"",
-            "timeout": 5000
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/block-dangerous-commands.cjs\"",
+            "timeout": 5
+          }
+        ]
+      },
+      {
+        "matcher": "Read|Edit|Write|Bash|Grep|NotebookEdit",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$CLAUDE_PROJECT_DIR/.claude/hooks/protect-secrets.cjs\"",
+            "timeout": 5
           }
         ]
       }
     ]
-  }
+  },
+  "claudeMdExcludes": [
+    "**/.claude/rules/steps/**"
+  ]
 }

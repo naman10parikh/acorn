@@ -1,6 +1,6 @@
 # wikimem
 .wikimem-cache/
-node_modules/
+node_modules
 
 # WikiMem test vault personal data
 my-wiki/raw/

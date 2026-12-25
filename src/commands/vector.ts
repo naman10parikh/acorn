@@ -40,7 +40,8 @@ export function vectorCommand(): Command {
         `acorn vector recall — benchmarks recall@k on ${table} against a brute-force ground truth, then recommends raising hnsw.ef_search (free, query-time) BEFORE m/ef_construction (which doubles build cost).\n` +
           "Requires a live Postgres with pgvector + representative data (the sandbox component). 'The defaults are tuned for a demo, not your workload.'\n",
       );
-      process.exitCode = process.env.DATABASE_URL ? 0 : 2;
+      // Not wired yet (E3): nothing was measured, so never exit 0, with or without a DATABASE_URL.
+      process.exitCode = 2;
     });
 
   return vector;

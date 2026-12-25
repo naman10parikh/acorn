@@ -108,14 +108,15 @@ export function runSchemaFlow(input: SchemaFlowInput, stream: NodeJS.WritableStr
 
   // ── step 3: rls-policy generation — gated 2-policy block per tenant table (B3 genRlsPolicy). ──
   const auth = /\bclerk\b/i.test(input.brief) ? "clerk" : "supabase-jwt";
-  const rlsSql = tables.map((t) => genRlsPolicy({ table: t.name, tenantCol: t.tenantCol, auth })).join("\n\n");
+  const tenantClaim = tenantClaimFor(tables[0].name);
+  const rlsSql = tables.map((t) => genRlsPolicy({ table: t.name, tenantCol: t.tenantCol, auth, tenantClaim })).join("\n\n");
   steps.push(
     logFlowStep(
       {
         index: 3,
         name: "rls-policy generation",
         status: "ok",
-        detail: `generated gated RLS for ${tables.length} table(s) (auth=${auth}; wrapped (select auth.uid()), USING+WITH CHECK, predicate index). Escalation model: ${modelForStep("rls-policy generation") ?? "none"}.`,
+        detail: `generated gated RLS for ${tables.length} table(s) (auth=${auth}; tenant id from ${tenantClaim ? `the app_metadata.${tenantClaim} JWT claim, which your server must set` : "the wrapped (select auth.uid())"}; USING+WITH CHECK, predicate index). Escalation model: ${modelForStep("rls-policy generation") ?? "none"}.`,
         model: modelForStep("rls-policy generation"),
       },
       stream,
@@ -273,6 +274,15 @@ const STOPWORDS = new Set([
   "a", "an", "the", "multi", "tenant", "multitenant", "product", "app", "system", "schema", "data", "model",
   "their", "its", "each", "every", "some", "many", "of", "for", "to", "in", "on", "that", "this",
 ]);
+
+/**
+ * The JWT claim that names the caller's tenant (orgs → org_id). null when the root is the users table: there
+ * the tenant IS the signed-in user, so auth.uid() is the right id to compare.
+ */
+function tenantClaimFor(root: string): string | null {
+  const noun = singular(root);
+  return noun === "user" ? null : `${noun}_id`;
+}
 
 /** crude singularizer for FK column names (members → member, orgs → org, messages → message). */
 function singular(plural: string): string {

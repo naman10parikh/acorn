@@ -1,13 +1,13 @@
 {
   "dsip": "0.1",
   "product": "acorn",
-  "description": "acorn's Darwin Self-Improvement Protocol contract \u2014 how this product-surface employee harness gets better over time (CP123). Deterministic half is $0/tokenless; Claude half lights when CLAUDE_CODE_OAUTH_TOKEN is set (chairman checklist).",
+  "description": "acorn's Darwin Self-Improvement Protocol contract \u2014 how this product-surface employee harness gets better over time (CP123). Deterministic half is $0/tokenless; the Claude half is not built, and setting CLAUDE_CODE_OAUTH_TOKEN does not turn it on.",
   "levels": [
     "agent"
   ],
   "loop": {
     "cadence": "nightly",
-    "runner": "workflows/rsi.workflow.js (deterministic) + claude -p (when token lands)",
+    "runner": "workflows/rsi.workflow.js (deterministic; the Claude half is not built)",
     "steps": [
       "refresh-brain",
       "re-verify-tool-matrix",

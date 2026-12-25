@@ -54,8 +54,8 @@ export function rlsCommand(): Command {
           `  docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 supabase/postgres:15.8.1.135\n` +
           `then the integration test (test/integration/rls.test.ts) asserts: user A reads only A's rows; an anon SELECT returns 0; a foreign-tenant INSERT is rejected by WITH CHECK.\n`,
       );
-      // Until a DATABASE_URL pointing at a branch/dev DB is present, this is a not-yet-wired exit (E3), not a fake pass.
-      process.exitCode = process.env.DATABASE_URL ? 0 : 2;
+      // Not wired yet (E3): nothing was tested, so never exit 0, with or without a DATABASE_URL.
+      process.exitCode = 2;
     });
 
   return rls;

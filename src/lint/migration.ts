@@ -20,19 +20,28 @@ export function lintMigration(sql: string): LintResult {
   const statements = splitStatements(sql);
   const violations: Violation[] = [];
 
-  const hasLockTimeout = statements.some((st) => /\bset\s+lock_timeout\b/i.test(st.sql));
-  let sawHotDdl = false;
+  let lockTimeoutOn = false;
+  let sawHotDdl = false; // this statement takes a lock
+  let unguardedDdl = false; // some statement took a lock with no lock_timeout in force
 
   for (const st of statements) {
     const s = st.sql;
+    sawHotDdl = false;
+
+    // A value of 0 turns the timeout off. Read it from the raw text, because a quoted value is blanked in `sql`.
+    if (/\bset\s+lock_timeout\b/i.test(s)) {
+      lockTimeoutOn = !/\block_timeout\s*(?:=|to)\s*'?\s*0+\s*(?:[a-z]+\s*)?'?\s*;?$/i.test(st.raw);
+    }
 
     // P10 — bare ADD CONSTRAINT CHECK / ADD FK validated immediately.
-    if (/\badd\s+constraint\b/i.test(s) && /\bcheck\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
+    // NOT VALID covers only its own ADD action, so drop just those actions and test what is left.
+    const bare = s.split(/,(?=\s*add\b)/i).filter((action) => !/\bnot\s+valid\b/i.test(action)).join(",");
+    if (/\badd\s+check\b/i.test(bare) || (/\badd\s+constraint\b/i.test(bare) && /\bcheck\b/i.test(bare))) {
       sawHotDdl = true;
       violations.push(mk("P10", st.line, "error", "AccessExclusive",
         `Bare 'ADD CONSTRAINT ... CHECK' validates against every existing row under AccessExclusive (a full scan you can't cancel — 84M rows = 4h12m/$52,400). Use 'ADD CONSTRAINT ... CHECK (...) NOT VALID;' then a separate 'VALIDATE CONSTRAINT' (run 'acorn migration safe' to rewrite).`));
     }
-    if (/\badd\s+(?:constraint\s+(?:\w+|"[^"]*")\s+)?foreign\s+key\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
+    if (/\badd\s+(?:constraint\s+(?:\w+|"[^"]*")\s+)?foreign\s+key\b/i.test(bare)) {
       sawHotDdl = true;
       violations.push(mk("P10", st.line, "error", "AccessExclusive",
         `Bare 'ADD ... FOREIGN KEY' validates immediately under AccessExclusive. Add it 'NOT VALID' then 'VALIDATE CONSTRAINT' separately (weaker ShareUpdateExclusive, reads/writes continue).`));
@@ -75,12 +84,14 @@ export function lintMigration(sql: string): LintResult {
       violations.push(mk("P13", st.line, "warning", "AccessExclusive",
         `'DROP TABLE' (no IF EXISTS) is destructive and breaks any still-running consumer. Confirm no app version references it; prefer a deprecation window.`));
     }
+
+    if (sawHotDdl && !lockTimeoutOn) unguardedDdl = true;
   }
 
-  // P14 — if the migration does any hot DDL but never SET lock_timeout, flag it once.
-  if (sawHotDdl && !hasLockTimeout) {
+  // P14 — if any hot DDL runs with no lock_timeout in force, flag it once.
+  if (unguardedDdl) {
     violations.push(mk("P14", statements[0]?.line ?? 1, "error", "none",
-      `This migration runs lock-taking DDL but never 'SET lock_timeout'. A waiting AccessExclusive lock freezes every query behind it. Add 'SET lock_timeout = '3s';' at the top — better to fail and retry than queue behind a long query and cascade into an outage.`));
+      `This migration runs lock-taking DDL with no 'SET lock_timeout' in force (never set, set too late, or set to 0, which turns it off). A waiting AccessExclusive lock freezes every query behind it. Add 'SET lock_timeout = '3s';' at the top — better to fail and retry than queue behind a long query and cascade into an outage.`));
   }
 
   return toResult(violations);

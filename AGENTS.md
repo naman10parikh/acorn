@@ -73,7 +73,7 @@ acorn rls gen <table> --tenant-col <c> --auth <clerk|supabase-jwt>   # emit the 
 acorn rls test <file.sql> --as <anon|authenticated>                  # NOT BUILT: prints instructions and exits 2. It never runs the policy.
 acorn migration lint <file.sql>                # flag the 5 outage-makers (P10-P15): bare CHECK/NOT NULL/FK, ALTER TYPE on a big table, CREATE INDEX w/o CONCURRENTLY, bare RENAME/DROP, missing lock_timeout.
 acorn migration safe <file.sql>                # REWRITE unsafe DDL → NOT VALID+VALIDATE, CONCURRENTLY, inject SET lock_timeout, expand/contract scaffold for renames.
-acorn migration apply --branch                 # apply migrations to an EPHEMERAL branch/dev DB only (refuses a prod DATABASE_URL).
+acorn migration apply --branch                 # apply <file.sql>, given after --branch, to an EPHEMERAL branch/dev DB only (refuses a prod DATABASE_URL). No file: applies nothing, exits 2.
 acorn migration ledger-backfill <dump>         # NOT BUILT: prints how to backfill __drizzle_migrations/_prisma_migrations after a restore, and exits 2. It writes nothing.
 acorn vector plan --dim <n> --provider <supabase|neon>   # choose HNSW + halfvec(≥1536) + op-class, emit CREATE TABLE/INDEX, inject hnsw.iterative_scan for tenant-filtered ANN.
 acorn vector recall <table>                    # NOT BUILT: prints advice and exits 2. It measures nothing.

@@ -10,7 +10,7 @@
 //
 // [EXPERTISE-MAP §3d, SCENARIO #4/#5]
 
-import { splitStatements, type Statement } from "../lint/sql-util.js";
+import { splitStatements, stripNoise, type Statement } from "../lint/sql-util.js";
 
 const LOCK_TIMEOUT_STMT = "SET lock_timeout = '3s';";
 
@@ -45,8 +45,18 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   // can carry preceding comment lines (splitStatements anchors on the `;`), and a stray `ADD CONSTRAINT
   // CHECK …` inside such a comment would otherwise hijack the name/target regexes below (parsing the
   // comment instead of the DDL) AND fold the comment into the emitted `… NOT VALID;` as malformed SQL.
-  const raw = stripLeadingComments(st.raw).replace(/;?\s*$/, "");
+  const body = stripLeadingComments(st.raw).replace(/;?\s*$/, "");
+  // A closing `-- note` would swallow whatever is appended below, so end its line first.
+  const raw = stripNoise(`${body};`).endsWith(";") ? body : `${body}\n`;
   const s = st.sql;
+
+  // Several actions in one ALTER TABLE → one statement per action: the rewrites below handle one action each.
+  if (/\badd\s+(?:constraint\s+(?:"[^"]*"|\w+)\s+)?(?:check|foreign\s+key)\b|\bset\s+not\s+null\b/i.test(s)) {
+    const actions = alterActions(raw);
+    if (actions.length > 1) {
+      return actions.map((a) => rewriteStatement({ sql: stripNoise(a), raw: a, line: st.line }, notes)).join("\n");
+    }
+  }
 
   // CREATE INDEX → CREATE INDEX CONCURRENTLY (P12)
   if (/\bcreate\b/i.test(s) && /\bindex\b/i.test(s) && !/\bconcurrently\b/i.test(s)) {
@@ -65,6 +75,12 @@ function rewriteStatement(st: Statement, notes: string[]): string {
     return `${raw} NOT VALID;\nALTER TABLE ${table} VALIDATE CONSTRAINT ${name};  -- acorn: weaker ShareUpdateExclusive, reads/writes continue`;
   }
 
+  // ADD CHECK with no name → NOT VALID; Postgres picks the name, so the VALIDATE is left to the reader (P10)
+  if (/\badd\s+check\s*\(/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
+    notes.push("ADD CHECK made NOT VALID (P10). It has no name: look it up, then VALIDATE CONSTRAINT <name> in a separate statement.");
+    return `${raw} NOT VALID;  -- acorn: then VALIDATE CONSTRAINT <name> in a separate statement`;
+  }
+
   // ADD FOREIGN KEY → NOT VALID + VALIDATE (P10)
   if (/\badd\s+(?:constraint\s+(?:"[^"]*"|\w+)\s+)?foreign\s+key\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
     const name = /\badd\s+constraint\b/i.test(s) ? constraintName(raw) : "";
@@ -77,7 +93,8 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   }
 
   // SET NOT NULL → CHECK NOT VALID → VALIDATE → SET NOT NULL (P10, PG12+ skips the scan)
-  if (/\balter\s+column\b/i.test(s) && /\bset\s+not\s+null\b/i.test(s)) {
+  // The word COLUMN is optional in Postgres, here and for TYPE below.
+  if (/\balter\s+(?:column\s+)?(?:(?:"[^"]*")+|[^\s"]+)\s+set\s+not\s+null\b/i.test(s)) {
     const table = alterTarget(raw);
     const col = columnFromSetNotNull(raw);
     const cname = `${stripSchema(table)}_${col.replace(/"/g, "")}_not_null`;
@@ -91,7 +108,7 @@ function rewriteStatement(st: Statement, notes: string[]): string {
 
   // ALTER COLUMN TYPE → an expand/contract scaffold (cannot be auto-rewritten safely; emit the plan) (P11)
   // TYPE must follow the column name: a column that is itself named `type` is not a type change.
-  if (/\balter\s+column\s+(?:(?:"[^"]*")+|[^\s"]+)\s+(?:set\s+data\s+)?type\b/i.test(s)) {
+  if (/\balter\s+table\b[\s\S]*\balter\s+(?:column\s+)?(?!column\b)(?:(?:"[^"]*")+|[^\s"]+)\s+(?:set\s+data\s+)?type\b/i.test(s)) {
     const table = alterTarget(raw);
     notes.push("ALTER COLUMN TYPE replaced with an expand/contract scaffold (P11 — a bare type change rewrites the table under AccessExclusive).");
     return [
@@ -100,7 +117,7 @@ function rewriteStatement(st: Statement, notes: string[]): string {
       `--   2. backfill in batches: UPDATE ${table} SET <new> = <old>::<newtype> WHERE id BETWEEN ...;`,
       `--   3. dual-write <new> from the app; switch reads to <new>;`,
       `--   4. DROP COLUMN <old>; rename <new> → <old> a release later.`,
-      `-- original (do NOT ship as-is): ${raw};`,
+      `-- original (do NOT ship as-is): ${raw.replace(/\n/g, "\n-- ")};`,
     ].join("\n");
   }
 
@@ -114,7 +131,7 @@ function rewriteStatement(st: Statement, notes: string[]): string {
       `UPDATE ${table} SET ${to} = ${from};            -- step 2: backfill`,
       `-- step 3: dual-write ${to} from the app, switch reads to ${to}`,
       `-- step 4 (a release LATER): ALTER TABLE ${table} DROP COLUMN ${from};`,
-      `-- original (do NOT ship as-is): ${raw};`,
+      `-- original (do NOT ship as-is): ${raw.replace(/\n/g, "\n-- ")};`,
     ].join("\n");
   }
 
@@ -136,6 +153,26 @@ function stripLeadingComments(raw: string): string {
   return lines.slice(i).join("\n");
 }
 
+/** Split `ALTER TABLE t a, b` into `ALTER TABLE t a` and `ALTER TABLE t b` (top-level commas only). */
+function alterActions(raw: string): string[] {
+  const head = /^\s*alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:"[^"]*"|[\w.])+/i.exec(raw)?.[0];
+  if (!head) return [raw];
+  const code = stripNoise(raw); // same length as raw, with comments and strings blanked
+  const actions: string[] = [];
+  let depth = 0;
+  let from = head.length;
+  for (let i = from; i <= code.length; i++) {
+    const c = code[i];
+    if (c === "(" || c === "[") depth++;
+    else if (c === ")" || c === "]") depth--;
+    else if (i === code.length || (c === "," && depth === 0)) {
+      actions.push(`${head.trim()} ${raw.slice(from, i).trim()}`);
+      from = i + 1;
+    }
+  }
+  return actions;
+}
+
 function alterTarget(sql: string): string {
   const m = /\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?((?:"[^"]*"|[\w.])+)/i.exec(sql);
   return m ? m[1] : "<table>";
@@ -151,7 +188,7 @@ function constraintName(sql: string): string {
 }
 
 function columnFromSetNotNull(sql: string): string {
-  const m = /\balter\s+column\s+([a-zA-Z0-9_"]+)/i.exec(sql);
+  const m = /\balter\s+(?:column\s+)?((?:"[^"]*")+|\w+)\s+set\s+not\s+null\b/i.exec(sql);
   return m ? m[1] : "<col>"; // keep the quotes: Postgres folds an unquoted name to lower case
 }
 
@@ -160,7 +197,7 @@ function renameParts(sql: string): { table: string; from: string; to: string } {
   const m = /\brename\s+column\s+([a-zA-Z0-9_"]+)\s+to\s+([a-zA-Z0-9_"]+)/i.exec(sql);
   return {
     table,
-    from: m ? m[1].replace(/"/g, "") : "<old>",
-    to: m ? m[2].replace(/"/g, "") : "<new>",
+    from: m ? m[1] : "<old>", // keep the quotes, as in columnFromSetNotNull
+    to: m ? m[2] : "<new>",
   };
 }

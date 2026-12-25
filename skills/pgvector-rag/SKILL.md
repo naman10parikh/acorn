@@ -40,6 +40,8 @@ CREATE TABLE IF NOT EXISTS public.documents (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
+ALTER TABLE public.documents ENABLE ROW LEVEL SECURITY;  -- acorn: deny by default (P1); add a per-tenant policy next
+
 CREATE INDEX CONCURRENTLY IF NOT EXISTS documents_embedding_hnsw
   ON public.documents USING hnsw (embedding halfvec_cosine_ops);
 CREATE INDEX CONCURRENTLY IF NOT EXISTS documents_tenant_idx ON public.documents (tenant_id);

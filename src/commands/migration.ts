@@ -8,6 +8,7 @@
 import { Command } from "commander";
 import { readFileSync, statSync } from "node:fs";
 import { lintMigration } from "../lint/migration.js";
+import { splitStatements } from "../lint/sql-util.js";
 import { safeMigration } from "../transform/safe-migration.js";
 import { renderLint, emitSql, emitNotes } from "../cli/render.js";
 import { resolveSandbox, applyAndVerify, type SandboxProvider } from "../sandbox/branch-lifecycle.js";
@@ -79,8 +80,13 @@ export function migrationCommand(): Command {
       // Read the migration to apply (or note that the schema-flow would supply it). Without a file we still
       // exercise the lifecycle + the audit line, but apply nothing (no fabricated SQL). A bad path is a
       // graceful error (readMigrationFile), not a raw fs stack trace.
-      const sql = file ? readMigrationFile(file, "apply") : "-- acorn: no migration file given; provision-only lifecycle check.\n";
-      const result = applyAndVerify(outcome, process.env.DATABASE_URL, sql, { verifyRls: false });
+      const sql = file ? readMigrationFile(file, "apply") : "";
+      // psql exits 0 on a script with no statement, so an empty script is deferred here, never reported as applied.
+      const nothingToApply = outcome.ready && splitStatements(sql).length === 0;
+      const target = nothingToApply
+        ? { ...outcome, ready: false, guard: { ...outcome.guard, reason: file ? `no SQL statement in ${file}` : "no migration file given" } }
+        : outcome;
+      const result = applyAndVerify(target, process.env.DATABASE_URL, sql, { verifyRls: false });
       process.stderr.write(`  → ${result.detail}\n`);
       // Exit 0 only on a real apply; otherwise signal the precondition (deferred/blocked), never a fake pass.
       process.exitCode = result.applied ? 0 : 2;

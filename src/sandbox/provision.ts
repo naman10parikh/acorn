@@ -47,10 +47,18 @@ export function prodGuard(databaseUrl: string | undefined, opts?: { devOverride?
     return { allowed: false, reason: "DATABASE_URL contains a production marker (prod/production) — acorn refuses to mutate production (SCENARIO #8). Use a branch/dev DB." };
   }
 
+  // Judge the host psql will connect to, not the whole text: a marker in the password or the database name
+  // says nothing about the target, `?host=`/`?hostaddr=` replaces the host, and a comma lists more hosts.
+  const host = /^[^@/]*:\/\/(?:[^@/]*@)?([^/?]*)/.exec(url)?.[1] ?? "";
+  const user = /^[^@/]*:\/\/([^:@/]*)/.exec(url)?.[1] ?? "";
+  const query = new URLSearchParams(url.split("?").slice(1).join("&"));
+  const oneHost = !host.includes(",") && !query.has("host") && !query.has("hostaddr");
+
   // Positively-recognized ephemeral/local targets.
-  const isLocal = /@(localhost|127\.0\.0\.1|0\.0\.0\.0|postgres|db|host\.docker\.internal)[:\/]/.test(url) || /@\[::1\]/.test(url);
-  const isNeonBranch = /\.neon\.tech\b/.test(url) && /(br-|branch)/.test(url);
-  const isSupabaseBranch = /supabase\.(co|com)\b/.test(url) && /(branch|-dev|preview)/.test(url);
+  const isLocal =
+    oneHost && /^[^@/]*:\/\/[^@/]*@(?:(?:localhost|127\.0\.0\.1|0\.0\.0\.0|postgres|db|host\.docker\.internal)[:\/]|\[::1\])/.test(url);
+  const isNeonBranch = oneHost && /\.neon\.tech\b/.test(host) && /(br-|branch)/.test(host);
+  const isSupabaseBranch = oneHost && /supabase\.(co|com)\b/.test(host) && /(branch|-dev|preview)/.test(`${user}@${host}`);
 
   if (isLocal) return { allowed: true, reason: "local/containerized Postgres (localhost / docker host) — safe to mutate (ephemeral)." };
   if (isNeonBranch) return { allowed: true, reason: "Neon branch endpoint — safe to mutate (branch is throwaway, merged/destroyed on completion)." };

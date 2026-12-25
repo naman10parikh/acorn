@@ -41,6 +41,18 @@ describe("lintMigration — P10: bare ADD CONSTRAINT CHECK validates under Acces
     expect(rules(sql)).toEqual(["P10", "P14"]);
   });
 
+  it("flags a CHECK added without a constraint name", () => {
+    const sql = `SET lock_timeout = '3s';\nALTER TABLE public.orders ADD CHECK (amount > 0);`;
+    expect(rules(sql)).toEqual(["P10"]);
+  });
+
+  it("flags a bare constraint that shares its ALTER TABLE with a NOT VALID one", () => {
+    const first = `SET lock_timeout = '3s';\nALTER TABLE public.orders ADD CONSTRAINT a CHECK (x > 0) NOT VALID,`;
+    expect(rules(`${first} ADD CONSTRAINT b CHECK (y > 0);`)).toEqual(["P10"]);
+    expect(rules(`${first} ADD CONSTRAINT f FOREIGN KEY (user_id) REFERENCES public.users(id);`)).toEqual(["P10"]);
+    expect(rules(`${first} ADD CONSTRAINT b CHECK (y > 0) NOT VALID;`)).toEqual([]);
+  });
+
   it("does NOT flag P10 when the constraint is added NOT VALID", () => {
     const sql = `SET lock_timeout = '3s';\nALTER TABLE public.orders ADD CONSTRAINT c CHECK (amount > 0) NOT VALID;`;
     expect(rules(sql)).not.toContain("P10");
@@ -91,6 +103,14 @@ describe("lintMigration — P14: a lock-taking migration with no SET lock_timeou
     expect(p14.length).toBe(1);
     expect(p14[0].severity).toBe("error");
     expect(p14[0].message).toMatch(/lock_timeout/i);
+  });
+
+  it("flags a lock_timeout that is 0 (off) or set after the DDL", () => {
+    const ddl = `ALTER TABLE public.users DROP COLUMN legacy_flag;`;
+    expect(rules(`SET lock_timeout = 0;\n${ddl}`)).toContain("P14");
+    expect(rules(`SET lock_timeout TO '0s';\n${ddl}`)).toContain("P14");
+    expect(rules(`${ddl}\nSET lock_timeout = '3s';`)).toContain("P14");
+    expect(rules(`SET lock_timeout = '3s';\n${ddl}\nSET lock_timeout = 0;`)).not.toContain("P14");
   });
 
   it("does NOT flag P14 when SET lock_timeout is present", () => {

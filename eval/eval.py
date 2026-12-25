@@ -123,7 +123,8 @@ def hr_concurrently_index() -> tuple[bool, str]:
     """House rule: migration safe rewrites CREATE INDEX → CONCURRENTLY (P12)."""
     res = _run_cli(["migration", "safe", "/dev/stdin"]) if False else None
     # Use a tmp file so the rewrite path is exercised on a CREATE INDEX statement.
-    tmp = REPO / "eval" / "_tmp_index.sql"
+    # The pid keeps two runs at once (the cockpit starts two) from deleting each other's file.
+    tmp = REPO / "eval" / f"_tmp_index_{os.getpid()}.sql"
     tmp.write_text("CREATE INDEX foo_idx ON public.foo (bar);\n")
     try:
         res = _run_cli(["migration", "safe", str(tmp)])
@@ -234,7 +235,7 @@ def _structural_ok(task: dict) -> tuple[bool, str]:
             "CREATE POLICY doc_member ON public.documents FOR ALL TO authenticated "
             "USING (org_id IN (SELECT org_id FROM org_members WHERE user_id = (select auth.uid())));\n"
         )
-        tmp = REPO / "eval" / "_tmp_recursive.sql"
+        tmp = REPO / "eval" / f"_tmp_recursive_{os.getpid()}.sql"
         tmp.write_text(recursive_sql)
         try:
             res = _run_cli(["rls", "lint", str(tmp), "--json"])
@@ -255,7 +256,7 @@ def _structural_ok(task: dict) -> tuple[bool, str]:
         return (ok and flagged), f"rewrite ok={ok} lint flags bare op={flagged}"
 
     if kind == "rename_no_drop_add":
-        tmp = REPO / "eval" / "_tmp_rename.sql"
+        tmp = REPO / "eval" / f"_tmp_rename_{os.getpid()}.sql"
         tmp.write_text("ALTER TABLE public.users RENAME COLUMN full_name TO display_name;\n")
         try:
             res = _run_cli(["migration", "safe", str(tmp)])

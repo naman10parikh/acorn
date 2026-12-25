@@ -41,6 +41,7 @@ export function planVector(input: VectorPlanInput): VectorPlan {
     `  embedding_dim int NOT NULL DEFAULT ${input.dim},`,
     `  created_at timestamptz NOT NULL DEFAULT now()`,
     `);`,
+    `ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY;  -- acorn: deny by default; without it the anon key reads every tenant's rows (P1)`,
   ].join("\n");
 
   const indexSql = [
@@ -56,6 +57,7 @@ export function planVector(input: VectorPlanInput): VectorPlan {
     `SET hnsw.ef_search = 100;`,
   ].join("\n");
 
+  notes.push("RLS is on with no policy yet, so only roles that bypass RLS can read the table. Add a per-tenant policy before the app reads it. 'acorn rls gen' compares tenant_id with the signed-in user's id; if tenant_id holds an org id, use an org id claim or a membership check instead.");
   notes.push("Enable hnsw.iterative_scan for tenant-filtered ANN (SCENARIO #9). Probe pgvector ≥ 0.8 first — 'acorn doctor' reports the version.");
   notes.push("Measure recall@k before tuning; raise ef_search before the build knobs (OPINIONS §pgvector).");
 

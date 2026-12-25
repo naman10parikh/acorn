@@ -9,6 +9,7 @@ import { Command } from "commander";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lintRls } from "../lint/rls.js";
+import { stripNoise } from "../lint/sql-util.js";
 import { genRlsPolicy, type AuthMode } from "../gen/rls-policy.js";
 import { toResult, type Violation } from "../lint/types.js";
 import { renderLint, emitSql } from "../cli/render.js";
@@ -30,7 +31,18 @@ export function rlsCommand(): Command {
         return;
       }
       const all: Violation[] = [];
-      for (const f of files) all.push(...lintRls(readFileSync(f, "utf8")).violations);
+      const sqls = files.map((f) => readFileSync(f, "utf8"));
+      sqls.forEach((sql, i) => {
+        for (const v of lintRls(sql).violations) {
+          // One migration may create a table and another turn RLS on: P1 holds only when no file enables it.
+          // A file that drops the table loses the RLS an earlier file gave it, so only later files count then.
+          if (v.rule === "P1") {
+            const drops = dropsTable(sql, v.table);
+            if (sqls.some((other, j) => (j > i || !drops) && enablesRls(other, v.table))) continue;
+          }
+          all.push(v);
+        }
+      });
       const code = renderLint(toResult(all), { json: opts.json, label: `rls lint (${files.length} file${files.length === 1 ? "" : "s"})` });
       process.exitCode = code;
     });
@@ -65,6 +77,17 @@ export function rlsCommand(): Command {
     });
 
   return rls;
+}
+
+/** Does this SQL turn RLS on for `table`? Asks the P1 rule itself, so both use the same reading of the SQL. */
+function enablesRls(sql: string, table: string): boolean {
+  const probe = lintRls(`CREATE TABLE public.${table} (id int);\n${sql}`);
+  return !probe.violations.some((v) => v.rule === "P1" && v.table === table);
+}
+
+/** Does this SQL drop `table`? The lint only returns names made of letters, digits, `_` and `.`. */
+function dropsTable(sql: string, table: string): boolean {
+  return new RegExp(`\\bdrop\\s+table\\b[^;]*\\b${table}\\b`, "i").test(stripNoise(sql));
 }
 
 /** Gather .sql files from a path that may be a single file or a directory. */

@@ -12,8 +12,8 @@
 // stdio loop satisfies it exactly, and a real MCP client (Claude Code) speaks the same JSON-RPC framing.
 // (Karpathy: minimum code that solves the problem; no speculative SDK abstraction.)
 //
-// Constitutional rule (baked into tools.ts): the inspect-style tools that would touch a real DB default to a
-// read-only-at-role, branch/dev-only connection and treat returned rows as untrusted — the live legs are E3.
+// Constitutional rule (baked into tools.ts): no tool opens a database today. One that ever does must use a
+// read-only-at-role, branch/dev-only connection and treat returned rows as untrusted.
 
 import { createInterface } from "node:readline";
 import { TOOLS, TOOL_BY_NAME } from "./tools.js";

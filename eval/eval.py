@@ -9,16 +9,16 @@ structural check for every house rule.
       DETERMINISTIC outputs (the lints/gens/safe-rewrite/schema-flow ARE the house-rule encodings). Run with
       `--l1-only`; exits 0 when all pass. This is what the RSI loop + the merge gate run.
   L2  the >=10 golden tasks G1-G15 (eval/golden/tasks.json), binary pass/fail. The structural-only ones run
-      with no DB; the INTEGRATION ones (needs_db: anon SELECT, prod-write-refused, filtered-ANN) require a live
-      Postgres — CI provides `services: supabase/postgres`; locally with no DATABASE_URL they SKIP WITH A STATED
-      PRECONDITION (status "skip", reason printed) — NEVER a fake pass (a fake green gets caught by Wave V).
+      with no DB. The needs_db ones (anon SELECT, prod-write-refused, filtered-ANN) run their text checks only:
+      their live leg is not built here, so they report "skip" with the reason, with or without DATABASE_URL,
+      and "fail" when a text check fails. NEVER a fake pass. Live RLS runs in test/integration/rls.test.ts.
 
 The flagship invariant Wave V must confirm: RLS golden tasks run as the UN-PRIVILEGED role (anon/authenticated),
 NEVER the SQL Editor (which runs as postgres and bypasses RLS) — SCENARIOS top, OPINIONS top. The DB-backed RLS
 checks here set the role explicitly; the no-DB structural checks assert acorn's *output* enforces it.
 
 Modes (PLAN §6 / MASTER-TODOS E1 verify):
-  python eval/eval.py                 # run all golden tasks (L1 + L2); needs a live PG for the integration tasks
+  python eval/eval.py                 # run all golden tasks (L1 + L2); the needs_db tasks report "skip"
   python eval/eval.py --l1-only       # L1 structural assertions only, NO DB — exits 0/1
   python eval/eval.py --list          # list every task id + title (>=10 lines)
   python eval/eval.py --task G5        # run one task
@@ -198,14 +198,12 @@ def run_l1() -> list[dict]:
 
 
 def _db_available() -> tuple[bool, str]:
-    """Is a live Postgres reachable? CI sets DATABASE_URL (the supabase/postgres service). Locally usually not.
-    We do NOT import a pg driver (no pip deps); presence of DATABASE_URL is the signal the sandbox component
-    (E3) honors. The integration tasks defer their live leg to E3's harness; here we gate on the env so a
-    missing DB SKIPS WITH A PRECONDITION instead of faking a pass."""
+    """Is DATABASE_URL set? We do NOT import a pg driver (no pip deps) and never connect, so this only chooses
+    the reason a needs_db task prints when it skips. It never turns a skip into a pass."""
     url = os.environ.get("DATABASE_URL", "")
     if url:
         return True, url
-    return False, "DATABASE_URL unset — start a branch/dev PG (CI provides services: supabase/postgres)"
+    return False, "DATABASE_URL unset"
 
 
 def _structural_ok(task: dict) -> tuple[bool, str]:
@@ -354,7 +352,7 @@ def run_task(task: dict, allow_db: bool, db_url: str) -> dict:
             "detail": structural_detail,
         }
 
-    # needs_db task: the structural half must pass AND a live DB is required for the behavioral leg.
+    # needs_db task: the structural half can fail it, but only a live behavioral leg could pass it.
     if not allow_db:
         return {
             "id": task["id"],
@@ -363,23 +361,24 @@ def run_task(task: dict, allow_db: bool, db_url: str) -> dict:
             "status": "skip" if structural_ok else "fail",
             "detail": (
                 f"structural OK ({structural_detail}); behavioral DB leg SKIPPED — {db_url}. "
-                "Run in CI (services: supabase/postgres) or `docker run -d -e POSTGRES_PASSWORD=postgres "
-                "-p 5432:5432 supabase/postgres:15.8.1.135` + export DATABASE_URL. NOT a fake pass."
+                "The live leg is not built here, so setting DATABASE_URL does not run it. NOT a fake pass."
                 if structural_ok
                 else f"structural check FAILED: {structural_detail}"
             ),
         }
 
-    # A live DB is present. The behavioral leg is owned by the sandbox component (E3): it provisions the
-    # branch, applies the migration, sets the un-privileged role, and asserts isolation. eval.py invokes E3's
-    # harness via the CLI where wired; until E3's live driver lands, the structural assertion gates and the DB
-    # presence is recorded (honest — we do not fabricate query results).
+    # DATABASE_URL is set, but the behavioral leg is not built here: nothing live ran, so this is a skip and
+    # never a pass. The address is not printed, because it can hold a password.
     return {
         "id": task["id"],
         "title": task["title"],
         "hamel": task["hamel"],
-        "status": "pass" if structural_ok else "fail",
-        "detail": f"structural OK ({structural_detail}); DB present ({db_url}) — behavioral leg via the sandbox harness (E3).",
+        "status": "skip" if structural_ok else "fail",
+        "detail": (
+            f"structural OK ({structural_detail}); DATABASE_URL is set, but the live leg is not built here, so nothing ran against it."
+            if structural_ok
+            else f"structural check FAILED: {structural_detail}"
+        ),
     }
 
 
@@ -467,8 +466,8 @@ def main() -> None:
             }
         )
 
-    # The merge gate fails only on a real FAIL of a CI-blocking task. Skips (DB-absent preconditions) do not
-    # fail the local run — they fail CI only if CI lacks the DB it is supposed to provide (it provides one).
+    # The merge gate fails only on a real FAIL of a CI-blocking task. Skips (a live leg that did not run) do
+    # not fail the run, here or in CI.
     blocking_fails = [r for r in task_results if r["status"] == "fail" and r["ci_blocking"]]
     all_failed = l1_failed or blocking_fails
 
@@ -490,7 +489,7 @@ def main() -> None:
         npass = sum(1 for r in task_results if r["status"] == "pass")
         nskip = sum(1 for r in task_results if r["status"] == "skip")
         nfail = sum(1 for r in task_results if r["status"] == "fail")
-        print(f"  → L2 {npass} pass / {nskip} skip (DB precondition) / {nfail} fail")
+        print(f"  → L2 {npass} pass / {nskip} skip (live DB leg not run) / {nfail} fail")
 
     sys.exit(1 if all_failed else 0)
 

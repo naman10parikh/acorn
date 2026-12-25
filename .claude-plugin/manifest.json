@@ -23,13 +23,12 @@
   "bin": {
     "acorn": "./dist/index.js"
   },
-  "commands": "./.claude/commands",
   "agents": "./.claude/agents",
   "mcpServers": "./.mcp.json",
   "mcp_servers": [
     {
       "name": "acorn",
-      "description": "acorn's own MCP server — the 12 database-vertical tools (acorn_schema / acorn_rls_lint / acorn_migration_safe / acorn_vector_plan / …) over stdio. Inspect-style tools default to a read-only-at-role, branch/dev-only connection and treat returned rows as untrusted.",
+      "description": "acorn's own MCP server — the 12 database-vertical tools (acorn_schema / acorn_rls_lint / acorn_migration_safe / acorn_vector_plan / …) over stdio. No tool opens a database; live work is in the CLI.",
       "transport": "stdio",
       "command": "node",
       "args": ["dist/mcp/server.js"],

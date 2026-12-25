@@ -3,7 +3,7 @@
 // lint            → flag the 5 outage-makers (P10-P15) with the lock class each takes. (B3)
 // safe            → REWRITE unsafe DDL into NOT VALID+VALIDATE / CONCURRENTLY / inject lock_timeout. (B3)
 // apply --branch  → apply migrations to an EPHEMERAL branch/dev DB only (refuses a prod URL). (E3 sandbox)
-// ledger-backfill → after a cross-provider restore, backfill the ORM ledger so it doesn't re-run + collide.
+// ledger-backfill → print how to backfill the ORM ledger after a cross-provider restore. Writes nothing, exits 2.
 
 import { Command } from "commander";
 import { readFileSync, statSync } from "node:fs";
@@ -89,13 +89,14 @@ export function migrationCommand(): Command {
   migration
     .command("ledger-backfill")
     .argument("<dump>", "the restored schema dump")
-    .description("after a cross-provider restore, backfill __drizzle_migrations/_prisma_migrations so the ORM doesn't re-run + collide (SCENARIO #6)")
+    .description("print how to backfill __drizzle_migrations/_prisma_migrations after a cross-provider restore (SCENARIO #6); writes nothing and exits 2")
     .action((dump: string) => {
       process.stderr.write(
         `acorn migration ledger-backfill — after restoring ${dump}, the ORM ledger is empty so it re-runs every migration against the populated schema (DrizzleQueryError: type "X" already exists, SCENARIO #6).\n` +
-          "Backfill the ledger: insert each migration's id/hash/timestamp into __drizzle_migrations (Prisma: _prisma_migrations) so the ORM believes they already ran. Then `drizzle-kit migrate` reports 'no migrations to apply'.\n",
+          "This command writes nothing. Backfill the ledger yourself: insert each migration's id/hash/timestamp into __drizzle_migrations (Prisma: _prisma_migrations) so the ORM believes they already ran. Then `drizzle-kit migrate` reports 'no migrations to apply'.\n",
       );
-      // The executable ledger write is part of the provision/apply harness (E3) — the shell documents the contract.
+      // Not wired yet (E3): nothing was written, so never exit 0, with or without a DATABASE_URL.
+      process.exitCode = 2;
     });
 
   return migration;

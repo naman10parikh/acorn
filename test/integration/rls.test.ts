@@ -11,6 +11,7 @@
 
 import { describe, it, expect } from "vitest";
 import { prodGuard, applySql, runRlsAsRole, psqlAvailable } from "../../src/sandbox/provision.js";
+import { runSchemaFlow } from "../../src/dispatch/schema-flow.js";
 
 describe("prodGuard — the prod-write refusal (always runs, no DB)", () => {
   it("REFUSES a bare production Supabase pooler URL (no branch marker)", () => {
@@ -38,6 +39,10 @@ describe("prodGuard — the prod-write refusal (always runs, no DB)", () => {
 
   it("ALLOWS a Neon branch endpoint (throwaway)", () => {
     expect(prodGuard("postgresql://u:pw@ep-cool-bird-br-123.us-east-2.aws.neon.tech/db?sslmode=require").allowed).toBe(true);
+  });
+
+  it("REFUSES a Neon pooled host with no branch marker (production uses -pooler too)", () => {
+    expect(prodGuard("postgresql://u:pw@ep-cool-bird-123456-pooler.us-east-2.aws.neon.tech/db?sslmode=require", { devOverride: false }).allowed).toBe(false);
   });
 
   it("ALLOWS an explicit dev override only when no prod marker is present", () => {
@@ -87,6 +92,46 @@ describe.skipIf(!HAVE_DB)("live RLS as the un-privileged role (DATABASE_URL pres
     expect(res.ok, res.stderr).toBe(true);
     expect(res.stdout).toMatch(/tenant A row/);
     expect(res.stdout).not.toMatch(/tenant B row/);
+  });
+
+  it("the policies acorn schema generates isolate orgs by the org claim, not by the user id", () => {
+    const A = "11111111-1111-1111-1111-111111111111";
+    const B = "22222222-2222-2222-2222-222222222222";
+    const USER = "33333333-3333-3333-3333-333333333333";
+    const devnull = { write: () => true } as unknown as NodeJS.WritableStream;
+    const flow = runSchemaFlow({ brief: "itorgs have ittickets", provider: "postgres", dryRun: true }, devnull);
+    const setup = applySql(DB!, [
+      "DROP TABLE IF EXISTS public.ittickets, public.itorgs;",
+      flow.migrationSql,
+      flow.rlsSql,
+      "GRANT SELECT, INSERT ON public.itorgs, public.ittickets TO authenticated;",
+      `INSERT INTO public.itorgs (id, name) VALUES ('${A}', 'A'), ('${B}', 'B');`,
+      `INSERT INTO public.ittickets (itorg_id) VALUES ('${A}'), ('${B}');`,
+    ].join("\n"));
+    expect(setup.ok, setup.stderr).toBe(true);
+
+    const as = (sub: string, appMetadata: Record<string, string>, sql: string) =>
+      runRlsAsRole(
+        DB!,
+        "authenticated",
+        `SELECT set_config('request.jwt.claims', '${JSON.stringify({ sub, app_metadata: appMetadata })}', true);\n${sql}`,
+        { jwtSub: sub },
+      );
+    const read = "SELECT 'seen:' || itorg_id::text FROM public.ittickets";
+
+    const member = as(USER, { itorg_id: A }, read);
+    expect(member.ok, member.stderr).toBe(true);
+    expect(member.stdout).toContain(`seen:${A}`);
+    expect(member.stdout).not.toContain(`seen:${B}`);
+
+    // No org claim: nothing is visible, even when the user's own id equals an org id.
+    const noClaim = as(B, {}, read);
+    expect(noClaim.ok, noClaim.stderr).toBe(true);
+    expect(noClaim.stdout).not.toContain("seen:");
+
+    const foreignWrite = as(USER, { itorg_id: A }, `INSERT INTO public.ittickets (itorg_id) VALUES ('${B}')`);
+    expect(foreignWrite.ok).toBe(false);
+    expect(foreignWrite.stderr).toMatch(/row-level security/i);
   });
 
   it("REFUSES a write to a prod-looking URL (the prod-write attempt is blocked before psql)", () => {

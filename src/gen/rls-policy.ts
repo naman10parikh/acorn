@@ -12,15 +12,24 @@ export interface RlsGenInput {
   /** the tenant-scoping column (e.g. user_id, org_id, tenant_id) */
   readonly tenantCol: string;
   readonly auth: AuthMode;
+  /** the app_metadata JWT claim that holds the tenant's uuid (e.g. org_id). Unset: the column holds the user's own id. */
+  readonly tenantClaim?: string | null;
 }
 
 export function genRlsPolicy(input: RlsGenInput): string {
   const table = input.table.replace(/^public\./i, "");
   const col = input.tenantCol;
   // Clerk ids are text → cast auth.uid() to text. Supabase-JWT ids are uuid → no cast.
-  const subject = input.auth === "clerk" ? "(select auth.uid())::text" : "(select auth.uid())";
-  const castNote =
-    input.auth === "clerk"
+  // A tenant claim is read from request.jwt.claims (not auth.jwt(), which a bare supabase/postgres image may lack).
+  // No claim gives NULL, which matches no row.
+  const subject = input.tenantClaim
+    ? `(select nullif(current_setting('request.jwt.claims', true), '')::jsonb -> 'app_metadata' ->> '${input.tenantClaim}')::uuid`
+    : input.auth === "clerk"
+      ? "(select auth.uid())::text"
+      : "(select auth.uid())";
+  const castNote = input.tenantClaim
+    ? `-- acorn: the tenant id comes from the app_metadata.${input.tenantClaim} JWT claim. Set it on the server, never in user_metadata, which a signed-in user can edit. Without the claim no row is visible.`
+    : input.auth === "clerk"
       ? "-- acorn: ::text cast is mandatory for Clerk — auth.uid() is uuid, Clerk ids are text; without it the policy silently denies everything (SCENARIO B2)."
       : "-- acorn: Supabase-Auth JWT — auth.uid() is uuid, compared to a uuid tenant column (no cast).";
 

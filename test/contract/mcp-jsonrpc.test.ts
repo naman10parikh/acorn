@@ -182,7 +182,7 @@ describe("MCP JSON-RPC contract — the stdio server (PLAN §9 Contract layer)",
     expect(payload.verify_report).toMatch(/branch\/dev|not-yet-wired|never targets a prod/i);
   });
 
-  it("tools/call acorn_rls_test → un-privileged-role precondition; isolation is null (no DB) or delegated (DB present), NEVER a fake pass", () => {
+  it("tools/call acorn_rls_test → un-privileged-role precondition; isolation is null with or without a DB, NEVER a fake pass", () => {
     const resp = one({
       jsonrpc: "2.0",
       id: 9,
@@ -193,20 +193,41 @@ describe("MCP JSON-RPC contract — the stdio server (PLAN §9 Contract layer)",
       isolated: string | null;
       precondition: string;
     };
-    // The flagship invariant is the precondition text (un-privileged role, never the SQL Editor) — present in
-    // BOTH modes. `isolated` is DB-mode-dependent: null when no branch DB (not run, not faked), or the explicit
-    // string "delegated-to-sandbox" when DATABASE_URL is set (the live leg is E3's harness — still not a fabricated
-    // boolean pass). `pnpm test` runs WITHOUT a DB in ci.yml and WITH the supabase/postgres service in
-    // acceptance.yml, so the contract must hold either way — neither mode is ever a fake pass.
-    const hasDb = Boolean(process.env.DATABASE_URL);
-    if (hasDb) {
-      expect(payload.isolated).toBe("delegated-to-sandbox");
-    } else {
-      expect(payload.isolated).toBeNull();
-    }
-    // Crucially: it is NEVER a fabricated boolean verdict (true/false) — isolation is delegated or not-run.
-    expect(typeof payload.isolated === "boolean").toBe(false);
+    // The flagship invariant is the precondition text (un-privileged role, never the SQL Editor). The tool runs
+    // nothing, so `isolated` is null in ci.yml (no DB) and in acceptance.yml (DATABASE_URL set) alike.
+    expect(payload.isolated).toBeNull();
     expect(payload.precondition).toMatch(/un-privileged role|NEVER the SQL Editor|not a fake pass/i);
+  });
+
+  it("with DATABASE_URL set, the four DB-shaped tools still say they open no database and claim no live work", () => {
+    const calls = [
+      { name: "acorn_schema", arguments: { brief: "orgs have members", apply: true } },
+      { name: "acorn_rls_test", arguments: { sql: "select 1", as: "anon" } },
+      { name: "acorn_provision", arguments: { provider: "postgres" } },
+      { name: "acorn_doctor", arguments: {} },
+    ];
+    const frames = [
+      { jsonrpc: "2.0", id: 0, method: "tools/list" },
+      ...calls.map((params, i) => ({ jsonrpc: "2.0", id: i + 1, method: "tools/call", params })),
+    ];
+    const res = spawnSync("node", [SERVER], {
+      input: frames.map((f) => JSON.stringify(f)).join("\n") + "\n",
+      encoding: "utf8",
+      env: { ...process.env, DATABASE_URL: "postgresql://u:pw@127.0.0.1:1/db" },
+    });
+    expect(res.status, res.stderr).toBe(0);
+    const [list, ...results] = res.stdout.trim().split("\n").map((l) => JSON.parse(l));
+    const payloads = results.map((r) => JSON.parse(r.result.content[0].text));
+    expect(payloads.length).toBe(calls.length);
+    calls.forEach((c, i) => {
+      const tool = list.result.tools.find((t: { name: string }) => t.name === c.name);
+      expect(tool.description, `${c.name} description`).toMatch(/never opens a database/);
+      expect(JSON.stringify(payloads[i]), `${c.name} result`).toMatch(/never opens a database/);
+    });
+    expect(payloads[0].applied).toBe(false);
+    expect(payloads[1].isolated).toBeNull();
+    expect(payloads[2].applied).toBe(false);
+    expect(payloads[3].pg_major).toBeNull();
   });
 
   // ── tool-level errors are returned as error-content (isError:true), NOT a dropped connection ─────

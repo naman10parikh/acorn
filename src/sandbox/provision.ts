@@ -22,8 +22,8 @@ import { spawnSync } from "node:child_process";
  * BRANCH/DEV ONLY — it must never apply to production (OPINIONS §Backup, SCENARIO #8). This is deny-by-
  * default: a URL is allowed ONLY if it is positively recognized as ephemeral/local/branch.
  *
- * Allowed (branch/dev): localhost / 127.0.0.1 / a docker-network host / a Neon `-pooler`/branch endpoint
- * with a branch marker / an explicit ACORN_DEV_DB=1 override (the operator vouches it's a throwaway).
+ * Allowed (branch/dev): localhost / 127.0.0.1 / a docker-network host / a Neon endpoint
+ * with a branch marker (`br-` or `branch`; `-pooler` is not one, because production uses it too) / an explicit ACORN_DEV_DB=1 override (the operator vouches it's a throwaway).
  * Refused (prod): everything else, and ANY url with an obvious prod marker (`prod`, `production`, a bare
  * Supabase project pooler host with no branch marker).
  */
@@ -48,7 +48,7 @@ export function prodGuard(databaseUrl: string | undefined, opts?: { devOverride?
 
   // Positively-recognized ephemeral/local targets.
   const isLocal = /@(localhost|127\.0\.0\.1|0\.0\.0\.0|postgres|db|host\.docker\.internal)[:\/]/.test(url) || /@\[::1\]/.test(url);
-  const isNeonBranch = /\.neon\.tech\b/.test(url) && /(-pooler|br-|branch)/.test(url);
+  const isNeonBranch = /\.neon\.tech\b/.test(url) && /(br-|branch)/.test(url);
   const isSupabaseBranch = /supabase\.(co|com)\b/.test(url) && /(branch|-dev|preview)/.test(url);
 
   if (isLocal) return { allowed: true, reason: "local/containerized Postgres (localhost / docker host) — safe to mutate (ephemeral)." };

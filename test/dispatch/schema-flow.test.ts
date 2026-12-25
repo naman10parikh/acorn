@@ -43,7 +43,7 @@ describe("schema-flow routing loop (D1)", () => {
     // RLS-enable lives in the rls-gen artifact (step 3), not the migration (step 2). The self-check lints
     // the COMBINED SQL, so RLS-on is satisfied for every table → 0 P1 violations.
     expect(r.rlsSql).toMatch(/ENABLE ROW LEVEL SECURITY/i);
-    expect(r.rlsSql).toMatch(/\(select auth\.uid\(\)\)/i);
+    expect(r.rlsSql).toMatch(/\(select nullif\(current_setting\('request\.jwt\.claims', true\)/i);
     expect(r.rlsSql).toMatch(/with check/i);
     expect(r.migrationSql).toMatch(/CREATE TABLE public\.orgs/i);
   });
@@ -68,8 +68,27 @@ describe("schema-flow routing loop (D1)", () => {
     }
   });
 
-  it("picks the Clerk ::text cast when the brief mentions Clerk auth", () => {
-    const r = runSchemaFlow({ brief: "a Clerk-authed SaaS: orgs have members", provider: "supabase", dryRun: true }, devnull);
+  it("compares an org column with the org claim, never with the signed-in user's id", () => {
+    for (const brief of [CANONICAL, "a Clerk-authed SaaS: orgs have members"]) {
+      const r = runSchemaFlow({ brief, provider: "supabase", dryRun: true }, devnull);
+      const orgClaim = "(select nullif(current_setting('request.jwt.claims', true), '')::jsonb -> 'app_metadata' ->> 'org_id')::uuid";
+      expect(r.rlsSql).not.toMatch(/auth\.uid\(\)/i);
+      expect(r.rlsSql).toContain(`USING (id = ${orgClaim})`); // orgs, the tenant root
+      expect(r.rlsSql).toContain(`USING (org_id = ${orgClaim})`);
+      expect(r.rlsSql).toContain(`WITH CHECK (org_id = ${orgClaim})`);
+      expect(r.selfCheckPassed).toBe(true);
+    }
+  });
+
+  it("keeps auth.uid() when the tenant root is the users table", () => {
+    const r = runSchemaFlow({ brief: "users have notes", provider: "supabase", dryRun: true }, devnull);
+    expect(r.rlsSql).toContain("USING (id = (select auth.uid()))");
+    expect(r.rlsSql).toContain("USING (user_id = (select auth.uid()))");
+    expect(r.selfCheckPassed).toBe(true);
+  });
+
+  it("picks the Clerk ::text cast when the brief mentions Clerk auth and the tenant is the user", () => {
+    const r = runSchemaFlow({ brief: "a Clerk-authed app: users have notes", provider: "supabase", dryRun: true }, devnull);
     expect(r.rlsSql).toMatch(/::text/i);
   });
 });

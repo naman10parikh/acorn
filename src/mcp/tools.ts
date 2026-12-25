@@ -6,11 +6,11 @@
 // `acorn_rls_lint` over JSON-RPC. The handlers reuse the EXACT same deterministic functions the CLI calls
 // (src/lint/*, src/gen/*, src/transform/*, src/brain/search) — one source of truth, no LLM in the lints.
 //
-// Constitutional rule (TOOL-MATRIX §4 security rules, SCENARIO #2): the inspect-style tools that would
-// touch a real DB (acorn_provision, acorn_doctor with a url, acorn_migration's apply path) default to a
-// read-only-at-role, branch/dev-only, project-scoped connection and TREAT RETURNED ROWS AS UNTRUSTED. The
-// live-DB legs live in the sandbox component (E3); these handlers return the plan/contract + the
-// precondition rather than faking a live result — exactly the CLI's stub-then-fill discipline.
+// Constitutional rule (TOOL-MATRIX §4 security rules, SCENARIO #2): no handler here opens a database, with or
+// without DATABASE_URL. acorn_schema, acorn_rls_test, acorn_provision and acorn_doctor return the plan or
+// contract + the precondition rather than faking a live result. Live work is in the CLI (src/sandbox/). A
+// handler that ever connects must be read-only-at-role, branch/dev-only and project-scoped, and must TREAT
+// RETURNED ROWS AS UNTRUSTED.
 
 import { lintRls } from "../lint/rls.js";
 import { lintMigration, migrationOutageRisks } from "../lint/migration.js";
@@ -103,37 +103,34 @@ function resolveSql(value: string): string {
   return value;
 }
 
-/** The 12 acorn tools (PLAN §4 MCP list), 1:1 with the CLI verbs. */
+/** The 12 acorn tools (PLAN §4 MCP list). CLI only: `migration apply`, `migration ledger-backfill`, `vector recall`. */
 export const TOOLS: readonly ToolDef[] = [
   {
     name: "acorn_schema",
     description:
-      "THE acceptance verb. A one-line domain brief → tenancy decision + migration plan + RLS policies + typed-schema notes. The live apply+verify-RLS legs run via the dispatch loop (D1) + sandbox (E3) when a branch/dev DATABASE_URL is present; without one this returns the deterministic design (tenancy + ordered routing plan), never a fake apply.",
+      "A one-line domain brief → the tenancy decision + the ordered step names. It returns no SQL and never opens a database, even when DATABASE_URL is set. To write the SQL, apply it to a branch/dev DB and check RLS, run the CLI: `acorn schema \"<brief>\" --apply --verify-rls`.",
     inputSchema: {
       type: "object",
       properties: {
         brief: { type: "string", description: "a one-line domain brief, e.g. 'a multi-tenant helpdesk: orgs have members; members file tickets'" },
         provider: { type: "string", enum: ["supabase", "neon", "postgres"], description: "the target provider (default supabase)" },
-        apply: { type: "boolean", description: "apply the generated migrations to a fresh ephemeral branch/dev DB (needs DATABASE_URL)" },
+        apply: { type: "boolean", description: "(ignored: this tool never applies anything; use the CLI)" },
       },
       required: ["brief"],
     },
     handler: (args) => {
       const brief = str(args, "brief");
       const provider = optStr(args, "provider", "supabase");
-      const apply = args.apply === true;
       const tenants = /\b(enterprise|regulated|hospital|bank|residency)\b/i.test(brief) ? 300 : 10_000;
       const decision = decideTenancy({ tenants });
       const steps = ["design (tenancy + columns)", "migration generation", "rls-policy generation", "apply to branch", "eval / verify"];
-      const canApply = apply && typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0;
       return {
         provider,
         tenancy: { model: decision.model, rationale: decision.rationale, notes: decision.notes },
         steps,
-        applied: canApply ? "delegated-to-dispatch-and-sandbox" : false,
-        precondition: canApply
-          ? "DATABASE_URL present — the dispatch loop (D1) + sandbox (E3) apply migrations to the branch/dev DB and verify RLS as the un-privileged role."
-          : "No branch/dev DATABASE_URL — provide one (acorn_provision) or run the acceptance CI job. This is the deterministic design, not a fake apply.",
+        applied: false,
+        precondition:
+          "This tool never opens a database, even when DATABASE_URL is set. This is the deterministic design, not a fake apply. To apply it, run `acorn schema \"<brief>\" --apply --verify-rls` with a branch/dev DATABASE_URL.",
       };
     },
   },
@@ -179,7 +176,7 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "acorn_rls_test",
     description:
-      "Run a policy as the UN-PRIVILEGED role (anon | authenticated) against an ephemeral branch/dev DB and assert tenant isolation. NEVER the Supabase SQL Editor (it runs as postgres and bypasses ALL RLS — the flagship rule). The live ephemeral-DB harness is the sandbox component (E3); without a branch DATABASE_URL this returns the contract + precondition, not a fake pass.",
+      "NOT BUILT: explains how to test a policy as the UN-PRIVILEGED role (anon | authenticated) on a branch/dev DB. It does not run the policy and never opens a database, even when DATABASE_URL is set, so `isolated` is always null. NEVER test in the Supabase SQL Editor (it runs as postgres and bypasses ALL RLS, the flagship rule).",
     inputSchema: {
       type: "object",
       properties: {
@@ -190,16 +187,14 @@ export const TOOLS: readonly ToolDef[] = [
     },
     handler: (args) => {
       const as = optStr(args, "as", "authenticated");
-      const hasDb = typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0;
       return {
-        isolated: hasDb ? "delegated-to-sandbox" : null,
+        isolated: null,
         rows: null,
         as,
         precondition:
           "RLS tests run as the un-privileged role (SET ROLE " +
           as +
-          " + request.jwt.claims), NEVER the SQL Editor. The live ephemeral-Postgres harness is the sandbox component (E3): start one with `docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 supabase/postgres:15.8.1.135`, then test/integration/rls.test.ts asserts isolation. " +
-          (hasDb ? "DATABASE_URL present — the sandbox harness performs the live assertion." : "No branch/dev DATABASE_URL yet — this is a not-yet-wired result, not a fake pass."),
+          " + request.jwt.claims), NEVER the SQL Editor. This tool never opens a database, even when DATABASE_URL is set: nothing was tested, and this is not a fake pass. To test for real, start one with `docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 supabase/postgres:15.8.1.135`, then add your policy to test/integration/rls.test.ts, which today checks only its own table.",
       };
     },
   },
@@ -276,25 +271,23 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "acorn_provision",
     description:
-      "Agent-provision lifecycle: boot an ephemeral branch/dev Postgres (Neon branch ≤500ms | Supabase branch | supabase/postgres container) → migrate → verify → merge-or-destroy. BRANCH/DEV ONLY — refuses a prod DATABASE_URL (SCENARIO #8). The live lifecycle is the sandbox component (E3); without a branch DATABASE_URL this returns the contract + precondition, never a fake provision.",
+      "States the branch/dev-only provisioning contract (SCENARIO #8). It creates, migrates and verifies nothing, and never opens a database, even when DATABASE_URL is set. The CLI `acorn provision` checks that DATABASE_URL is a branch/dev address, or creates a Neon branch when NEON_API_KEY is set.",
     inputSchema: {
       type: "object",
       properties: {
         provider: { type: "string", enum: ["supabase", "neon", "postgres"] },
-        schema_path: { type: "string", description: "path to the migrations to apply on the branch" },
+        schema_path: { type: "string", description: "(ignored: this tool applies nothing)" },
       },
       required: ["provider"],
     },
     handler: (args) => {
       const provider = optStr(args, "provider", "supabase");
-      const hasDb = typeof process.env.DATABASE_URL === "string" && process.env.DATABASE_URL.length > 0;
       return {
         branch_id: null,
         applied: false,
         provider,
         verify_report:
-          "Branch/dev ONLY — acorn NEVER targets a prod DATABASE_URL (the agent cred cannot write to production; role/scoping blocks it, SCENARIO #8). The live branch lifecycle (provision → migrate → RLS-test → merge/destroy) is the sandbox component (E3). " +
-          (hasDb ? "DATABASE_URL present — E3 provisions the branch and applies migrations." : "No branch/dev DATABASE_URL yet — not-yet-wired, not a fake provision."),
+          "Branch/dev ONLY: acorn NEVER targets a prod DATABASE_URL (SCENARIO #8). This tool never opens a database, even when DATABASE_URL is set: nothing was provisioned or applied. Use the CLI: `acorn provision`, then `acorn migration apply --branch <file>`.",
       };
     },
   },
@@ -322,10 +315,10 @@ export const TOOLS: readonly ToolDef[] = [
   {
     name: "acorn_doctor",
     description:
-      "Health probe: provider PG major (to feature-detect uuidv7 — G15), pgvector version, RLS-coverage %, connection-string sanity. With a branch/dev DATABASE_URL it probes live (read-only-at-role); offline it returns the static checks (conn-string sanity) + the currency rule, marking live fields null — never a fake value.",
+      "Static health check: is the connection string shaped for the pooler. It never opens a database, even when DATABASE_URL is set, so PG major, uuidv7, pgvector version and RLS-coverage % are always null, never a fake value. For the live read-only probe, run the CLI `acorn doctor`.",
     inputSchema: {
       type: "object",
-      properties: { database_url: { type: "string", description: "the branch/dev DB to probe (defaults to $DATABASE_URL)" } },
+      properties: { database_url: { type: "string", description: "the connection string to check, as text only (defaults to $DATABASE_URL)" } },
       required: [],
     },
     handler: (args) => {
@@ -339,8 +332,8 @@ export const TOOLS: readonly ToolDef[] = [
         conn_string_sane: connSane,
         notes: [
           url.length > 0
-            ? "DATABASE_URL present — the live probe (PG major / uuidv7 / pgvector / RLS coverage) is performed by the sandbox driver (E3), read-only-at-role, branch/dev only."
-            : "No DATABASE_URL — live probes need a branch/dev DB. Supabase defaults to PG17 (no native uuidv7); acorn feature-detects `SELECT uuidv7()` before using it, never hard-codes it (G15, PITFALL P34).",
+            ? "This tool never opens a database, even when DATABASE_URL is set. For the live probe (PG major / uuidv7 / pgvector / RLS coverage), run the CLI `acorn doctor` on a branch/dev DB."
+            : "No DATABASE_URL, and this tool never opens a database. For live probes, run the CLI `acorn doctor` on a branch/dev DB. Supabase defaults to PG17 (no native uuidv7); acorn feature-detects `SELECT uuidv7()` before using it, never hard-codes it (G15, PITFALL P34).",
         ],
       };
     },

@@ -8,6 +8,7 @@
 # lock_timeout). Intended as a pre-commit entrypoint AND as the lint half of acorn's house-rule automation.
 #   exit 0  → all staged SQL lints clean (or none staged)
 #   exit 1  → at least one staged migration trips an outage-maker (the violation is printed)
+#   exit 2  → a file given by name does not exist, so nothing was linted
 #
 # USAGE
 #   Pre-commit (real):   ./hooks/lint-staged-sql.sh            # lints `git diff --cached --name-only '*.sql'`
@@ -29,7 +30,11 @@ files=()
 if [ "$#" -gt 0 ]; then
   # explicit args → standalone test / manual invocation
   for f in "$@"; do
-    [ -f "$f" ] && files+=("$f")
+    if [ ! -f "$f" ]; then
+      echo "acorn: file not found: $f (nothing was linted)." >&2
+      exit 2
+    fi
+    files+=("$f")
   done
 else
   # pre-commit mode → staged *.sql (Added/Copied/Modified/Renamed)

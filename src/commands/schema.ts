@@ -11,7 +11,7 @@
 import { Command } from "commander";
 import chalk from "chalk";
 import { createHash } from "node:crypto";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSchemaFlow, type Provider } from "../dispatch/schema-flow.js";
 import { resolveSandbox, applyAndVerify, type SandboxProvider } from "../sandbox/branch-lifecycle.js";
@@ -109,8 +109,15 @@ export function schemaCommand(): Command {
         const migDir = join(process.cwd(), "migrations");
         try {
           mkdirSync(migDir, { recursive: true });
-          writeFileSync(join(migDir, "0001_acorn_schema.sql"), combinedSql);
-          process.stdout.write(chalk.dim(`  • wrote migrations/0001_acorn_schema.sql (${result.migrationSql.split("\n").length} lines migration + RLS)\n`));
+          // Never replace a different migration (or a hand edit of one): take the next free number instead.
+          let num = 1;
+          let migFile = "0001_acorn_schema.sql";
+          while (existsSync(join(migDir, migFile)) && readFileSync(join(migDir, migFile), "utf8") !== combinedSql) {
+            num += 1;
+            migFile = `${String(num).padStart(4, "0")}_acorn_schema.sql`;
+          }
+          writeFileSync(join(migDir, migFile), combinedSql);
+          process.stdout.write(chalk.dim(`  • wrote migrations/${migFile} (${result.migrationSql.split("\n").length} lines migration + RLS)\n`));
         } catch (err) {
           process.stderr.write(`  ! could not write migrations/: ${(err as Error).message}\n`);
         }
@@ -138,7 +145,8 @@ export function schemaCommand(): Command {
           } else {
             // No authenticated probe here: a bare `SELECT 1` as authenticated proves nothing about isolation.
             // The RLS evidence is the anon probe below.
-            const av = applyAndVerify(outcome, dbUrl, makeIdempotent(combinedSql));
+            // One transaction: an error partway must not leave tables behind without their RLS.
+            const av = applyAndVerify(outcome, dbUrl, `BEGIN;\n${makeIdempotent(combinedSql)}\nCOMMIT;\n`);
             if (av.applied) {
               // Record the migration id in the ledger so the next --apply is a no-op.
               applySql(dbUrl, `INSERT INTO public.__acorn_migrations (id) VALUES ('${migId}') ON CONFLICT DO NOTHING;`);

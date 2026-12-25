@@ -197,18 +197,19 @@ export function deriveSchema(brief: string): DerivedTable[] {
   }
 
   const tables: DerivedTable[] = [];
-  const root = entities[0];
-  tables.push(tenantRootTable(root));
+  const root = entities[0].name;
+  // Clerk user ids are text, and the Clerk policy compares the column with auth.uid()::text: uuid = text is an error.
+  const idType = /\bclerk\b/i.test(brief) && tenantClaimFor(root) === null ? "text" : "uuid";
+  tables.push(tenantRootTable(root, idType));
   const tenantCol = `${singular(root)}_id`;
 
   for (let i = 1; i < entities.length; i++) {
-    const name = entities[i];
-    const owner = entities[i - 1];
+    const { name, owner } = entities[i];
     const ownerCol = `${singular(owner)}_id`;
     const cols = [
       `  id uuid PRIMARY KEY DEFAULT gen_random_uuid()`,
-      `  ${tenantCol} uuid NOT NULL REFERENCES public.${root}(id)`,
-      i - 1 === 0 ? null : `  ${ownerCol} uuid NOT NULL REFERENCES public.${owner}(id)`,
+      `  ${tenantCol} ${idType} NOT NULL REFERENCES public.${root}(id)`,
+      owner === root ? null : `  ${ownerCol} uuid NOT NULL REFERENCES public.${owner}(id)`,
       `  created_at timestamptz NOT NULL DEFAULT now()`,
     ].filter((c): c is string => c !== null);
     tables.push({
@@ -226,14 +227,14 @@ export function deriveSchema(brief: string): DerivedTable[] {
 }
 
 /** The tenant-root table: its own id IS the tenant boundary (e.g. orgs). */
-function tenantRootTable(name: string): DerivedTable {
+function tenantRootTable(name: string, idType: "uuid" | "text" = "uuid"): DerivedTable {
   return {
     name,
     tenantCol: "id",
     createSql: [
-      `-- acorn: ${name} is the tenant root (its id is the tenant boundary). PK uuid (feature-detect uuidv7 — P35).`,
+      `-- acorn: ${name} is the tenant root (its id is the tenant boundary). ${idType === "text" ? "PK text: store the Clerk user id" : "PK uuid (feature-detect uuidv7 — P35)"}.`,
       `CREATE TABLE public.${name} (`,
-      `  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),`,
+      idType === "text" ? `  id text PRIMARY KEY,` : `  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),`,
       `  name text NOT NULL,`,
       `  created_at timestamptz NOT NULL DEFAULT now()`,
       `);`,
@@ -245,16 +246,18 @@ function tenantRootTable(name: string): DerivedTable {
  * Pull ordered entity nouns from the brief. Splits on the ownership verbs ("have", "file", "has", "own",
  * "contain") and clause separators (";", ","), taking the plural noun on each side of a relation. The
  * canonical brief "orgs have members; members file tickets; tickets have messages" → [orgs, members,
- * tickets, messages] (de-duplicated, order preserved).
+ * tickets, messages] (de-duplicated, order preserved). Each entity's owner is the noun just before it in the
+ * brief, repeats included: "orgs have members; orgs have projects" makes orgs the owner of projects.
  */
-function extractEntities(brief: string): string[] {
+function extractEntities(brief: string): { name: string; owner: string }[] {
   const text = brief.toLowerCase().replace(/^[^:]*:\s*/, ""); // drop a leading "a multi-tenant helpdesk:" preamble
   const tokens = text
     .split(/\b(?:have|has|own|owns|file|files|contain|contains|with|and)\b|[;,.]/)
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
   const seen = new Set<string>();
-  const entities: string[] = [];
+  const entities: { name: string; owner: string }[] = [];
+  let previous = "";
   for (const tok of tokens) {
     // take the last word of each fragment as the entity noun (e.g. "members file tickets" → "tickets").
     const word = tok.split(/\s+/).filter(Boolean).pop();
@@ -264,8 +267,9 @@ function extractEntities(brief: string): string[] {
     if (STOPWORDS.has(noun)) continue;
     if (!seen.has(noun)) {
       seen.add(noun);
-      entities.push(noun);
+      entities.push({ name: noun, owner: previous });
     }
+    previous = noun;
   }
   return entities;
 }

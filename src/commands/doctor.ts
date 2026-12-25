@@ -43,7 +43,7 @@ export function doctorCommand(): Command {
       process.stdout.write(chalk.bold("acorn doctor\n"));
       line("PG major", report.pg_major === null ? chalk.dim(placeholder(report.probed, "—")) : String(report.pg_major));
       line("uuidv7() available", report.has_uuidv7 === null ? chalk.dim(placeholder(report.probed, "—")) : report.has_uuidv7 ? chalk.green("yes") : chalk.yellow("no → fall back to gen_random_uuid()"));
-      line("pgvector", report.pgvector_version === null ? chalk.dim(placeholder(report.probed, "not installed")) : report.pgvector_version);
+      line("pgvector", report.pgvector_version === null ? chalk.dim(placeholder(report.probed, report.pg_major === null ? "—" : "not installed")) : report.pgvector_version);
       line("RLS coverage", report.rls_coverage_pct === null ? chalk.dim(placeholder(report.probed, "—")) : `${report.rls_coverage_pct}%`);
       line("conn-string sane", report.conn_string_sane ? chalk.green("yes") : chalk.yellow("review (need pooled :6543 prepare:false + direct :5432)"));
       for (const n of report.notes) process.stdout.write(chalk.dim(`• ${n}\n`));
@@ -57,6 +57,12 @@ function probe(url: string | undefined): DoctorReport {
   if (!url) {
     notes.push("No DATABASE_URL — live probes (PG major, uuidv7, pgvector, RLS coverage) require a branch/dev DB. Start one with `acorn provision` or a supabase/postgres container.");
     notes.push("Currency rule: Supabase defaults to PG17 (no native uuidv7); PG18 shipped 2025-09-25. acorn feature-detects `SELECT uuidv7()` before using it — never hard-coded.");
+    return { pg_major: null, has_uuidv7: null, pgvector_version: null, rls_coverage_pct: null, conn_string_sane: connSane, notes, probed: false };
+  }
+  // applySql refuses a production marker even with devOverride, so no probe would run: say that, not "unreachable".
+  const readGuard = prodGuard(url, { devOverride: true });
+  if (!readGuard.allowed) {
+    notes.push(`Not probed: ${readGuard.reason}`);
     return { pg_major: null, has_uuidv7: null, pgvector_version: null, rls_coverage_pct: null, conn_string_sane: connSane, notes, probed: false };
   }
   // With a URL present, run the live probe via the sandbox psql primitive (E3). When psql is absent (local

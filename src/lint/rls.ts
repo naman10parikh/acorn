@@ -86,8 +86,9 @@ export function lintRls(sql: string): LintResult {
         });
       }
 
-      // P9 — `using (true)` with no role gate is RLS-off for anon too.
-      if (/\busing\s*\(\s*true\s*\)/i.test(s) && !/\bauth\.(role|jwt)\b|\bservice_role\b/i.test(s)) {
+      // P9 — `using (true)` with no role gate is RLS-off for anon too. An auth.role() or auth.jwt() test can
+      // only sit in WITH CHECK here, which limits writes and not reads, so it is not a gate.
+      if (/\busing\s*\(\s*true\s*\)/i.test(s) && !/\bservice_role\b/i.test(s)) {
         sink.push({
           rule: "P9",
           table,
@@ -165,9 +166,10 @@ function policyTarget(sql: string): string {
 /** detect a bare auth.uid()/auth.jwt()/auth.role() or current_setting() NOT wrapped in a subselect. */
 function hasUnwrappedAuth(sql: string): boolean {
   // strip every `( select ... auth.uid() ... )` wrapped occurrence, then see if any bare call remains.
-  const withoutWrapped = sql.replace(/\(\s*select\b[^)]*?auth\.\w+\s*\([^)]*\)[^)]*\)/gi, " ");
+  // A call after FROM is a condition of a table lookup, not a wrapped call, so it stays.
+  const withoutWrapped = sql.replace(/\(\s*select\b(?:(?!\bfrom\b)[^)])*?auth\.\w+\s*\([^)]*\)[^)]*\)/gi, " ");
   const withoutWrappedSetting = withoutWrapped.replace(
-    /\(\s*select\b[^)]*?current_setting\s*\([^)]*\)[^)]*\)/gi,
+    /\(\s*select\b(?:(?!\bfrom\b)[^)])*?current_setting\s*\([^)]*\)[^)]*\)/gi,
     " ",
   );
   return /\bauth\.(uid|jwt|role)\s*\(/i.test(withoutWrappedSetting) ||

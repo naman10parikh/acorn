@@ -37,6 +37,17 @@ describe("lintRls — P2: unwrapped auth.uid() re-evaluates per row", () => {
     expect(p2?.message).toMatch(/\(select auth\.uid\(\)\)/i);
   });
 
+  it("flags a bare auth.uid() inside a membership subquery, and accepts the wrapped form there", () => {
+    const policy = (uid: string): string => `
+      CREATE TABLE public.docs (id uuid PRIMARY KEY, org_id uuid);
+      ALTER TABLE public.docs ENABLE ROW LEVEL SECURITY;
+      CREATE POLICY "docs_member" ON public.docs FOR SELECT TO authenticated
+        USING (EXISTS (SELECT 1 FROM public.members m WHERE m.org_id = docs.org_id AND m.user_id = ${uid}));
+    `;
+    expect(rules(policy("auth.uid()"))).toContain("P2");
+    expect(rules(policy("(select auth.uid())"))).not.toContain("P2");
+  });
+
   it("does NOT flag P2 when the auth call is wrapped in a subselect", () => {
     expect(rules(fixture("safe-rls.sql"))).not.toContain("P2");
   });
@@ -130,6 +141,16 @@ describe("lintRls — P9: using(true) with no role gate is RLS-off for anon too"
     expect(p9?.message).toMatch(/service_role/i);
   });
 
+  it("flags using(true) when the role test is only in WITH CHECK, which does not limit reads", () => {
+    const sql = `
+      CREATE TABLE public.notes (id uuid PRIMARY KEY, body text);
+      ALTER TABLE public.notes ENABLE ROW LEVEL SECURITY;
+      CREATE POLICY "svc" ON public.notes FOR ALL USING (true) WITH CHECK ((select auth.role()) = 'service_role');
+    `;
+    expect(rules(sql)).toContain("P9");
+    expect(lintRls(sql).failed).toBe(true);
+  });
+
   it("does NOT flag P9 when using(true) is gated on service_role", () => {
     // the gated service_role policy in safe-rls.sql restricts to service_role → not RLS-off for anon.
     expect(rules(fixture("safe-rls.sql"))).not.toContain("P9");
@@ -172,6 +193,13 @@ describe("lintRls — the hardened fixture is clean", () => {
 });
 
 describe("lintRls — comments and strings never false-trigger (sql-util noise stripping)", () => {
+  it("still lints the SQL after an E'...' string with an escaped quote", () => {
+    const sql = "COMMENT ON SCHEMA public IS E'it\\'s ours';\nCREATE TABLE public.leads (id uuid PRIMARY KEY);";
+    const p1 = lintRls(sql).violations.find((v) => v.rule === "P1");
+    expect(p1?.table).toBe("leads");
+    expect(p1?.line).toBe(2);
+  });
+
   it("ignores a CREATE TABLE that appears only inside a comment", () => {
     const sql = `
       -- CREATE TABLE public.ghost (id uuid); this is a comment, not a table

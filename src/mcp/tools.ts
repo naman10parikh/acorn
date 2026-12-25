@@ -74,7 +74,7 @@ function num(args: Record<string, unknown>, key: string): number {
  * `acorn rls lint <file|dir>` ergonomics so an agent can pass either. A path is only read if it (a) resolves
  * INSIDE the repo allowlist root (containment — `..`/absolute escapes are rejected) AND (b) is a .sql file,
  * or a directory (only its .sql children are read). Anything else — non-existent, out-of-tree, or a non-.sql
- * file like `.env`/`/etc/passwd` — is treated as inline SQL (the common agent case; the lints/rewriters are
+ * file like `.env`/`/etc/passwd` — is refused when it is a bare path, and is otherwise inline SQL (the lints/rewriters are
  * pure text transforms, so a non-SQL string is just analysed, never echoed as file content). This is the
  * BLOCKER fix: an MCP caller can no longer turn a tool arg into an arbitrary file read.
  */
@@ -84,21 +84,23 @@ function resolveSql(value: string): string {
     // (file) or be an existing dir, and it must resolve inside the allowlist root. Resolving first then
     // checking the prefix collapses `..` traversal (e.g. `../../etc/passwd` → /etc/passwd, not contained).
     const abs = resolve(ALLOWED_ROOT, value);
-    if (!isContained(abs) || !existsSync(abs)) return value;
-    const st = statSync(abs);
-    if (st.isFile()) {
-      // Only .sql files are readable as paths — `.env`, `.pem`, etc. fall through to inline-SQL handling.
-      return abs.endsWith(".sql") ? readFileSync(abs, "utf8") : value;
-    }
-    if (st.isDirectory()) {
-      return readdirSync(abs)
-        .filter((f) => f.endsWith(".sql"))
-        .sort()
-        .map((f) => readFileSync(join(abs, f), "utf8"))
-        .join("\n");
+    if (isContained(abs) && existsSync(abs)) {
+      const st = statSync(abs);
+      // Only .sql files are readable as paths — `.env`, `.pem`, etc. fall through to the check below.
+      if (st.isFile() && abs.endsWith(".sql")) return readFileSync(abs, "utf8");
+      if (st.isDirectory()) {
+        const files = readdirSync(abs).filter((f) => f.endsWith(".sql")).sort();
+        if (files.length > 0) return files.map((f) => readFileSync(join(abs, f), "utf8")).join("\n");
+      }
     }
   } catch {
-    // fall through — treat as inline SQL
+    // unreadable: fall through to the check below
+  }
+  // One word made only of path characters, or ending in .sql, is a file or folder name and not SQL. Linting that
+  // text would report a clean pass on something nobody read. The message is the same whether or not the path
+  // exists, so it does not reveal which files exist.
+  if (/^(?:[\w.~:\\/-]+|\S+\.sql)$/i.test(value.trim())) {
+    throw new Error("'sql' looks like a path with no .sql this server can read, so nothing was checked. It reads files only inside its own package: pass the SQL text inline.");
   }
   return value;
 }
@@ -122,7 +124,8 @@ export const TOOLS: readonly ToolDef[] = [
       const brief = str(args, "brief");
       const provider = optStr(args, "provider", "supabase");
       const tenants = /\b(enterprise|regulated|hospital|bank|residency)\b/i.test(brief) ? 300 : 10_000;
-      const decision = decideTenancy({ tenants });
+      // Same words as step 1 of src/dispatch/schema-flow.ts, so MCP and the CLI pick the same tenancy.
+      const decision = decideTenancy({ tenants, regulated: /\b(regulated|residency|hospital|bank)\b/i.test(brief) });
       const steps = ["design (tenancy + columns)", "migration generation", "rls-policy generation", "apply to branch", "eval / verify"];
       return {
         provider,
@@ -303,9 +306,10 @@ export const TOOLS: readonly ToolDef[] = [
     handler: (args) => {
       const provider = optStr(args, "provider", "supabase");
       const isNeon = provider === "neon";
+      const isPlain = provider === "postgres"; // self-managed: no PITR add-on and no automatic daily backup
       return {
-        rpo: isNeon ? "near-zero (branch at timestamp T)" : "second-level IF the Supabase PITR add-on is enabled; else last daily backup (data-loss window up to 24h)",
-        rto: isNeon ? "instant branch-at-timestamp; inspect via Time-Travel BEFORE repointing main" : "restore-to-second with the add-on; else restore the last daily backup",
+        rpo: isNeon ? "near-zero (branch at timestamp T)" : isPlain ? "unlimited data loss until you set up backups: plain Postgres makes none by itself. With base backups + continuous WAL archiving, the loss is what was not yet archived; with pg_dump alone, everything since the last dump" : "second-level IF the Supabase PITR add-on is enabled; else last daily backup (data-loss window up to 24h)",
+        rto: isNeon ? "instant branch-at-timestamp; inspect via Time-Travel BEFORE repointing main" : isPlain ? "restore the last base backup, then replay the archived WAL to the target time; with pg_dump alone, restore the last dump. Measure the time in a restore drill" : "restore-to-second with the add-on; else restore the last daily backup",
         wal_monitoring: "Monitor WAL-archive success — a single missing 16MB segment silently caps recovery at the gap. A never-restored backup is a hypothesis.",
         restore_drill: "Schedule a periodic restore drill that actually restores into a throwaway DB and verifies row counts — never assume backups work.",
         provider,

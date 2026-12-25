@@ -53,11 +53,17 @@ export function stripNoise(sql: string): string {
       }
       continue;
     }
-    // single-quoted string '...'  (handles '' escape)
+    // single-quoted string '...'  (handles '' escape, and backslash escapes in an E'...' string)
     if (c === "'") {
+      const backslashEscapes = /(?:^|\W)e$/i.test(out.slice(-2));
       out += "'";
       i++;
       while (i < n) {
+        if (backslashEscapes && sql[i] === "\\" && i + 1 < n) {
+          out += sql[i + 1] === "\n" ? " \n" : "  ";
+          i += 2;
+          continue;
+        }
         if (sql[i] === "'" && sql[i + 1] === "'") {
           out += "  ";
           i += 2;

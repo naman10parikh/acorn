@@ -7,7 +7,7 @@
 //
 // Three backings, in preference order (the first whose creds are present):
 //   1. an explicit branch/dev DATABASE_URL (the CI `supabase/postgres` service, or a local container)
-//   2. a Neon branch via `neonctl` when NEON_API_KEY is set (≤500ms cold start; created → used → destroyed)
+//   2. a Neon branch via `neonctl` when NEON_API_KEY is set (≤500ms cold start; the caller connects to it and deletes it)
 //   3. (none) → report the precondition honestly; NEVER fabricate a provision.
 //
 // NO LLM, NO npm DB driver (psql is the system client). Cold-start figures documented inline.
@@ -147,12 +147,15 @@ function createNeonBranch(notes: string[]): string | null {
     return null;
   }
   try {
-    const parsed = JSON.parse(res.stdout) as { connection_uris?: Array<{ connection_uri?: string }> };
+    const parsed = JSON.parse(res.stdout) as { branch?: { id?: string }; connection_uris?: Array<{ connection_uri?: string }> };
+    // The branch exists from here on, even when its address is missing or refused below, so always name it.
+    const id = parsed.branch?.id ?? "<branch id>";
+    notes.push(
+      `Created the Neon branch ${id}. acorn does not apply to it or delete it, and each run creates another. ` +
+        `To use it, set DATABASE_URL to the output of \`neonctl connection-string ${id}\`. To delete it, run \`neonctl branches delete ${id}\`.`,
+    );
     const uri = parsed.connection_uris?.[0]?.connection_uri;
-    if (uri) {
-      notes.push("Provisioned a Neon branch (≤500ms cold start) — will be destroyed on completion.");
-      return uri;
-    }
+    if (uri) return uri;
   } catch {
     notes.push("neonctl returned unparseable JSON — falling back to the precondition.");
   }

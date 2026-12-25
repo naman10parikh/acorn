@@ -17,6 +17,14 @@ export function connCommand(): Command {
     .option("--json", "emit JSON for agent consumption")
     .description("emit the two-string contract: pooled :6543 prepare:false + direct :5432, with connection_limit for serverless (SCENARIO #11/#12)")
     .action((opts: { provider: string; runtime: string; json?: boolean }) => {
+      // A value we do not know must not fall back to Supabase: the caller would ship the wrong host.
+      if (!["supabase", "neon"].includes(opts.provider) || !["serverless", "serverful"].includes(opts.runtime)) {
+        process.stderr.write(
+          `acorn conn gen: --provider must be supabase or neon, and --runtime must be serverless or serverful (got "${opts.provider}", "${opts.runtime}").\n`,
+        );
+        process.exitCode = 2;
+        return;
+      }
       const provider = (opts.provider === "neon" ? "neon" : "supabase") as ConnProvider;
       const runtime = (opts.runtime === "serverful" ? "serverful" : "serverless") as ConnRuntime;
       const contract = genConnString(provider, runtime);

@@ -73,7 +73,7 @@ function provisionCommand(): Command {
         process.stderr.write(`acorn provision (provider: ${provider}) — branch/dev only; acorn NEVER writes to production (SCENARIO #8).\n`);
         process.stderr.write(`  prodGuard: ${outcome.guard.allowed ? "ALLOWED" : "REFUSED"} — ${outcome.guard.reason}\n`);
         for (const n of outcome.notes) process.stderr.write(`  • ${n}\n`);
-        process.stderr.write(outcome.ready ? `  → branch ready: ${outcome.branchId}\n` : "  → no branch provisioned (precondition above) — not a fake provision.\n");
+        process.stderr.write(outcome.ready ? `  → branch ready: ${outcome.branchId}\n` : "  → no branch is ready (see above) — not a fake provision.\n");
       }
       // Exit 0 only when a real branch/dev DB is ready; non-zero (precondition) otherwise. A REFUSED prod URL
       // is exit 3 (distinct from "nothing available" = 2) so a caller can tell a safety-block from a missing DB.

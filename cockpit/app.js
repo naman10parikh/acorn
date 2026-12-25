@@ -270,8 +270,10 @@ async function go(id) {
   current = v.id;
   document.querySelectorAll(".rail-item").forEach((n) => n.classList.toggle("active", n.dataset.id === v.id));
   if (location.hash !== "#" + v.id) history.replaceState(null, "", "#" + v.id);
-  const stage = $("#app-view"); stage.innerHTML = `<div class="loading">loading ${esc(v.label)}…</div>`;
-  try { await v.render(stage); } catch (e) { stage.innerHTML = `<div class="empty">view error: ${esc(e.message || e)}</div>`; }
+  // each render gets its own node: a slow view that finishes after the user moved on writes to a detached one.
+  const view = el("div", null, `<div class="loading">loading ${esc(v.label)}…</div>`);
+  $("#app-view").replaceChildren(view);
+  try { await v.render(view); } catch (e) { view.innerHTML = `<div class="empty">view error: ${esc(e.message || e)}</div>`; }
 }
 
 async function refreshStats() {

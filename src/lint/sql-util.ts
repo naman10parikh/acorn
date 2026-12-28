@@ -10,6 +10,8 @@
 export interface Statement {
   /** statement text with line-comments, block-comments, and string/identifier literals neutralized */
   readonly sql: string;
+  /** the original text at the same offsets as `sql`, so `nameAt` can read a name that `sql` blanks */
+  readonly source: string;
   /** the original (un-stripped) statement text, for echoing back in messages */
   readonly raw: string;
   /** 1-based line number where this statement starts */
@@ -39,18 +41,20 @@ export function stripNoise(sql: string): string {
       }
       continue;
     }
-    // block comment /* ... */
+    // block comment /* ... */ (Postgres lets one hold another, so count them)
     if (c === "/" && next === "*") {
-      out += "  ";
-      i += 2;
-      while (i < n && !(sql[i] === "*" && sql[i + 1] === "/")) {
-        out += sql[i] === "\n" ? "\n" : " ";
-        i++;
-      }
-      if (i < n) {
-        out += "  ";
-        i += 2;
-      }
+      let depth = 0;
+      do {
+        const pair = sql.slice(i, i + 2);
+        if (pair === "/*" || pair === "*/") {
+          depth += pair === "/*" ? 1 : -1;
+          out += "  ";
+          i += 2;
+        } else {
+          out += sql[i] === "\n" ? "\n" : " ";
+          i++;
+        }
+      } while (i < n && depth > 0);
       continue;
     }
     // single-quoted string '...'  (handles '' escape, and backslash escapes in an E'...' string)
@@ -79,8 +83,8 @@ export function stripNoise(sql: string): string {
       }
       continue;
     }
-    // dollar-quoted $tag$ ... $tag$
-    if (c === "$") {
+    // dollar-quoted $tag$ ... $tag$ (a $ that follows a letter is part of a name, as in a$b$c)
+    if (c === "$" && !/[\w$]|[^\x00-\x7f]/.test(out.slice(-1))) {
       const tagMatch = /^\$[A-Za-z0-9_]*\$/.exec(sql.slice(i));
       if (tagMatch) {
         const tag = tagMatch[0];
@@ -157,7 +161,8 @@ function pushStatement(
   // leading-whitespace offset → the line the *content* starts on
   const lead = strippedSlice.length - strippedSlice.replace(/^\s+/, "").length;
   const line = lineAt(original, from + lead);
-  out.push({ sql: strippedSlice.trim(), raw: rawSlice.trim(), line });
+  const sql = strippedSlice.trim();
+  out.push({ sql, source: rawSlice.slice(lead, lead + sql.length), raw: rawSlice.trim(), line });
 }
 
 /** 1-based line number of byte offset `off` in `text`. */
@@ -182,10 +187,28 @@ export function hasSeq(sql: string, ...tokens: string[]): boolean {
   return true;
 }
 
-/** Pull the table name out of a `CREATE TABLE [IF NOT EXISTS] [schema.]name` / `ALTER TABLE ...`. */
-export function tableNameFrom(sql: string): string {
-  const m =
-    /\b(?:create|alter)\s+table\s+(?:if\s+not\s+exists\s+)?(?:only\s+)?([a-zA-Z0-9_."]+)/i.exec(sql);
-  if (!m) return "";
-  return m[1].replace(/"/g, "").replace(/^public\./i, "");
+/** A regex group for one name as it looks in SQL: quoted, or plain letters of any alphabet, with its schema if it has one. */
+export const NAME = String.raw`((?:"[^"]*"|[\w$.]|[^\x00-\x7f])+)`;
+
+/**
+ * The name that `group` of a match on `st.sql` stands for (the regex needs the `d` flag), read as Postgres reads it: a
+ * quoted name exactly, any other in lower case. A `public.` in front is left out. "" when there is no match.
+ */
+export function nameAt(st: Statement, match: RegExpExecArray | null, group = 1): string {
+  const span = match?.indices?.[group];
+  if (!span) return "";
+  return st.source
+    .slice(span[0], span[1])
+    .replace(/^(?:public|"public")\./i, "")
+    .replace(/"((?:[^"]|"")*)"|[^"]+/g, (plain, quoted?: string) => quoted?.replace(/""/g, '"') ?? plain.toLowerCase());
+}
+
+const TABLE = new RegExp(
+  String.raw`\b(?:create(?:\s+unlogged)?|alter|drop)\s+table\s+(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?${NAME}`,
+  "id",
+);
+
+/** The table that a `CREATE TABLE`, `ALTER TABLE` or `DROP TABLE` names. */
+export function tableNameFrom(st: Statement): string {
+  return nameAt(st, TABLE.exec(st.sql));
 }

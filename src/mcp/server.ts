@@ -15,7 +15,6 @@
 // Constitutional rule (baked into tools.ts): no tool opens a database today. One that ever does must use a
 // read-only-at-role, branch/dev-only connection and treat returned rows as untrusted.
 
-import { createInterface } from "node:readline";
 import { TOOLS, TOOL_BY_NAME } from "./tools.js";
 
 const PROTOCOL_VERSION = "2025-06-18"; // the MCP spec version acorn's tools target.
@@ -40,7 +39,7 @@ function writeError(id: number | string | null | undefined, code: number, messag
 
 /** Handle one parsed JSON-RPC request. Notifications (no id) get no response per the spec. */
 function handle(req: JsonRpcRequest): void {
-  const isNotification = req.id === undefined;
+  if (req.id === undefined) return;
 
   switch (req.method) {
     case "initialize": {
@@ -58,7 +57,7 @@ function handle(req: JsonRpcRequest): void {
       return;
 
     case "ping":
-      if (!isNotification) writeResult(req.id, {});
+      writeResult(req.id, {});
       return;
 
     case "tools/list": {
@@ -99,14 +98,13 @@ function handle(req: JsonRpcRequest): void {
     }
 
     default:
-      if (!isNotification) writeError(req.id, ERR.METHOD_NOT_FOUND, `method not found: ${req.method}`);
+      writeError(req.id, ERR.METHOD_NOT_FOUND, `method not found: ${req.method}`);
       return;
   }
 }
 
 function main(): void {
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on("line", (line) => {
+  const onLine = (line: string): void => {
     const trimmed = line.trim();
     if (trimmed.length === 0) return;
     let req: JsonRpcRequest;
@@ -116,13 +114,26 @@ function main(): void {
       writeError(null, ERR.PARSE, "parse error: invalid JSON");
       return;
     }
-    if (req.jsonrpc !== "2.0" || typeof req.method !== "string") {
-      writeError(req.id ?? null, ERR.INVALID_REQUEST, "invalid JSON-RPC 2.0 request");
+    // The line `null` is valid JSON too, and reading a field of null would stop the server.
+    if (req?.jsonrpc !== "2.0" || typeof req.method !== "string") {
+      writeError(req?.id ?? null, ERR.INVALID_REQUEST, "invalid JSON-RPC 2.0 request");
       return;
     }
     handle(req);
+  };
+  // Split at the newline only: node:readline also ends a line at U+2028 and U+2029, which JSON allows inside a text.
+  let rest = "";
+  process.stdin.setEncoding("utf8");
+  process.stdin.on("data", (chunk: string) => {
+    const [first, ...more] = chunk.split("\n");
+    rest += first;
+    for (const next of more) {
+      onLine(rest);
+      rest = next;
+    }
   });
-  rl.on("close", () => process.exit(0));
+  // The last line needs no newline. No process.exit here: it would cut off a long answer that is still being written.
+  process.stdin.on("end", () => onLine(rest));
 }
 
 main();

@@ -164,12 +164,8 @@ function createNeonBranch(notes: string[]): string | null {
 
 /** Reduce a connection string to host (never log credentials — typescript.md + browser-agent-security spirit). */
 function redactToHost(url: string): string {
-  try {
-    const u = new URL(url);
-    return `${u.protocol}//${u.host}${u.pathname}`;
-  } catch {
-    return "<branch>";
-  }
+  // Cut the login off as text: new URL() takes the start of a password with a raw # or ? for a port, and prints it.
+  return /^(\w+:\/\/)(?:[^/]*@|.*@)?([^?#]*)/s.exec(url)?.slice(1).join("") ?? "<branch>";
 }
 
 /** Append the state-mutating audit line to logs/runs.jsonl (E2's append-only trail, §10). Best-effort. */

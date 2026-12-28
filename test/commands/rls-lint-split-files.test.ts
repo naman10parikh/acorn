@@ -41,6 +41,11 @@ describe("acorn rls lint on a folder of migrations", () => {
     expect(lint()).toEqual({ code: 1, tables: ["notes"] });
   });
 
+  it("fails when a later file turns RLS off again", () => {
+    writeFileSync(join(dir, "0003.sql"), "ALTER TABLE public.tickets DISABLE ROW LEVEL SECURITY;\n");
+    expect(lint()).toEqual({ code: 1, tables: ["tickets"] });
+  });
+
   it("still fails when a later file drops the table and creates it again without RLS", () => {
     writeFileSync(join(dir, "0003.sql"), "DROP TABLE public.tickets;\nCREATE TABLE public.tickets (id uuid PRIMARY KEY);\n");
     expect(lint()).toEqual({ code: 1, tables: ["tickets"] });

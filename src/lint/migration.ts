@@ -10,8 +10,26 @@
 // (P15 staging-scale mismatch is a process rule, not statically detectable from one .sql — surfaced in
 //  the skill, not the lint.) `acorn migration lint` flags these; exit non-zero on an error-severity hit.
 
-import { splitStatements } from "./sql-util.js";
+import { NAME, nameAt, splitStatements, tableNameFrom, type Statement } from "./sql-util.js";
 import { toResult, type LintResult, type Violation } from "./types.js";
+
+// The locking changes in every spelling Postgres accepts: the word COLUMN and the constraint name are optional, and a name
+// can be quoted or in any alphabet. `migration safe` uses these patterns too, so it rewrites what the lint flags.
+const ALTER_COLUMN = String.raw`\balter\s+(?:column\s+)?(?!column\b)${NAME}\s+`;
+export const SET_NOT_NULL = new RegExp(String.raw`${ALTER_COLUMN}set\s+not\s+null\b`, "id");
+export const CHANGE_TYPE = new RegExp(String.raw`\balter\s+table\b[\s\S]*${ALTER_COLUMN}(?:set\s+data\s+)?type\b`, "i");
+export const ADD_FOREIGN_KEY = new RegExp(String.raw`\badd\s+(?:constraint\s+${NAME}\s+)?foreign\s+key\b`, "i");
+export const CREATE_INDEX = /\bcreate\s+(?:unique\s+)?index\b(?!\s+concurrently\b)/i;
+
+const NOT_NULL_CHECK = new RegExp(String.raw`\badd\s+constraint\s+${NAME}\s+check\s*\(\s*${NAME}\s+is\s+not\s+null\s*\)`, "gid");
+const VALIDATE = new RegExp(String.raw`\bvalidate\s+constraint\s+${NAME}`, "gid");
+
+/** Does this statement turn the lock timeout on (true) or off (false: 0, or the default, which is 0)? null: neither. */
+export function setsLockTimeout(st: Statement): boolean | null {
+  if (!/\bset\s+lock_timeout\b/i.test(st.sql)) return null;
+  // Read the value from the raw text, because a quoted value is blanked in `sql`.
+  return !/\block_timeout\s*(?:=|to)\s*(?:'?\s*0+\s*(?:[a-z]+\s*)?'?|default)\s*;?$/i.test(st.raw);
+}
 
 /** The Postgres lock class a flagged op takes (carried in the message + the MCP `lock_class`). */
 export type LockClass = "AccessExclusive" | "ShareUpdateExclusive" | "none";
@@ -23,15 +41,14 @@ export function lintMigration(sql: string): LintResult {
   let lockTimeoutOn = false;
   let sawHotDdl = false; // this statement takes a lock
   let unguardedDdl = false; // some statement took a lock with no lock_timeout in force
+  const checks = new Map<string, string>(); // table and constraint → the column that its CHECK (... IS NOT NULL) covers
+  const proven = new Set<string | undefined>(); // the columns whose CHECK an earlier statement validated
 
   for (const st of statements) {
     const s = st.sql;
     sawHotDdl = false;
 
-    // A value of 0 turns the timeout off. Read it from the raw text, because a quoted value is blanked in `sql`.
-    if (/\bset\s+lock_timeout\b/i.test(s)) {
-      lockTimeoutOn = !/\block_timeout\s*(?:=|to)\s*'?\s*0+\s*(?:[a-z]+\s*)?'?\s*;?$/i.test(st.raw);
-    }
+    lockTimeoutOn = setsLockTimeout(st) ?? lockTimeoutOn;
 
     // P10 — bare ADD CONSTRAINT CHECK / ADD FK validated immediately.
     // NOT VALID covers only its own ADD action, so drop just those actions and test what is left.
@@ -41,27 +58,31 @@ export function lintMigration(sql: string): LintResult {
       violations.push(mk("P10", st.line, "error", "AccessExclusive",
         `Bare 'ADD CONSTRAINT ... CHECK' validates against every existing row under AccessExclusive (a full scan you can't cancel — 84M rows = 4h12m/$52,400). Use 'ADD CONSTRAINT ... CHECK (...) NOT VALID;' then a separate 'VALIDATE CONSTRAINT' (run 'acorn migration safe' to rewrite).`));
     }
-    if (/\badd\s+(?:constraint\s+(?:\w+|"[^"]*")\s+)?foreign\s+key\b/i.test(bare)) {
+    if (ADD_FOREIGN_KEY.test(bare)) {
       sawHotDdl = true;
       violations.push(mk("P10", st.line, "error", "AccessExclusive",
         `Bare 'ADD ... FOREIGN KEY' validates immediately under AccessExclusive. Add it 'NOT VALID' then 'VALIDATE CONSTRAINT' separately (weaker ShareUpdateExclusive, reads/writes continue).`));
     }
-    // P10 — SET NOT NULL scans the whole table under AccessExclusive.
-    if (/\balter\s+column\b/i.test(s) && /\bset\s+not\s+null\b/i.test(s)) {
+    // P10 — SET NOT NULL scans the whole table under AccessExclusive, unless an earlier validated CHECK proves it (PG12+).
+    const key = (m: RegExpExecArray, group = 1): string => `${tableNameFrom(st)}\n${nameAt(st, m, group)}`;
+    const unproven = [...s.matchAll(new RegExp(SET_NOT_NULL, "gid"))].some((m) => !proven.has(key(m)));
+    for (const m of s.matchAll(NOT_NULL_CHECK)) checks.set(key(m), key(m, 2));
+    for (const m of s.matchAll(VALIDATE)) proven.add(checks.get(key(m)));
+    if (unproven) {
       sawHotDdl = true;
       violations.push(mk("P10", st.line, "error", "AccessExclusive",
         `'SET NOT NULL' scans the whole table under AccessExclusive. On PG12+ add a 'CHECK (col IS NOT NULL) NOT VALID' → 'VALIDATE' first, then 'SET NOT NULL' skips the scan (run 'acorn migration safe').`));
     }
 
     // P11 — ALTER COLUMN ... TYPE rewrites the table under AccessExclusive.
-    if (/\balter\s+column\b/i.test(s) && /\b(set\s+data\s+)?type\b/i.test(s)) {
+    if (CHANGE_TYPE.test(s)) {
       sawHotDdl = true;
       violations.push(mk("P11", st.line, "error", "AccessExclusive",
         `'ALTER COLUMN ... TYPE' rewrites the entire table under AccessExclusive — the classic outage maker. Use expand/contract: add a new column of the new type, dual-write, backfill in batches, swap, drop the old. Never a bare in-place type change on a hot table.`));
     }
 
     // P12 — CREATE INDEX without CONCURRENTLY.
-    if (/\bcreate\b/i.test(s) && /\bindex\b/i.test(s) && !/\bconcurrently\b/i.test(s)) {
+    if (CREATE_INDEX.test(s)) {
       sawHotDdl = true;
       violations.push(mk("P12", st.line, "error", "AccessExclusive",
         `'CREATE INDEX' without CONCURRENTLY holds AccessExclusive for the whole build, blocking writes. Use 'CREATE INDEX CONCURRENTLY' (caveat: can't run in a txn block; on failure leaves an INVALID index to DROP + retry).`));

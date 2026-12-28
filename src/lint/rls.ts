@@ -12,7 +12,7 @@
 // PLAN §4: `acorn rls lint` flags "every public.* table without RLS; unwrapped auth.uid(); missing
 // WITH CHECK; recursive-policy risk; missing predicate index (P1-P9)". exit non-zero on violation.
 
-import { splitStatements, tableNameFrom, type Statement } from "./sql-util.js";
+import { NAME, nameAt, splitStatements, tableNameFrom, type Statement } from "./sql-util.js";
 import { toResult, type LintResult, type Violation } from "./types.js";
 
 interface Mut {
@@ -26,28 +26,29 @@ export function lintRls(sql: string): LintResult {
   const sink: Mut = { push: (v) => violations.push(v) };
 
   // ---- pass 1: catalog the schema ----
-  const createdTables = new Map<string, Statement>(); // table → its CREATE TABLE statement
-  const rlsEnabled = new Set<string>(); // tables that got ENABLE ROW LEVEL SECURITY
+  const withoutRls = new Map<string, Statement | null>(); // table → the statement that left it without RLS, null when RLS is on
   const policiesByTable = new Map<string, Statement[]>();
   const indexedColsByTable = new Map<string, Set<string>>();
 
   for (const st of statements) {
     const s = st.sql;
-    if (/\bcreate\s+table\b/i.test(s)) {
-      const t = tableNameFrom(s);
-      if (t) createdTables.set(t, st);
-    } else if (/\balter\s+table\b/i.test(s) && /\benable\s+row\s+level\s+security\b/i.test(s)) {
-      const t = tableNameFrom(s);
-      if (t) rlsEnabled.add(t);
+    if (/\bcreate\s+(?:unlogged\s+)?table\b/i.test(s)) {
+      const t = tableNameFrom(st);
+      if (t && !withoutRls.has(t)) withoutRls.set(t, st); // IF NOT EXISTS leaves a table that is there as it was
+    } else if (/\balter\s+table\b/i.test(s) && /\b(?:enable|disable)\s+row\s+level\s+security\b/i.test(s)) {
+      const t = tableNameFrom(st);
+      if (t) withoutRls.set(t, /\bdisable\s+row\b/i.test(s) ? st : null);
+    } else if (/\bdrop\s+table\b/i.test(s)) {
+      withoutRls.delete(tableNameFrom(st));
     } else if (/\bcreate\s+policy\b/i.test(s)) {
-      const t = policyTarget(s);
+      const t = nameAt(st, ON.exec(s));
       if (t) {
         const arr = policiesByTable.get(t) ?? [];
         arr.push(st);
         policiesByTable.set(t, arr);
       }
     } else if (/\bcreate\b.*\bindex\b/i.test(s)) {
-      const { table, cols } = indexTarget(s);
+      const { table, cols } = indexTarget(st);
       if (table) {
         const set = indexedColsByTable.get(table) ?? new Set<string>();
         for (const c of cols) set.add(c);
@@ -57,9 +58,9 @@ export function lintRls(sql: string): LintResult {
   }
 
   // ---- pass 2: the rules ----
-  // P1 — every created public table must have RLS enabled.
-  for (const [table, st] of createdTables) {
-    if (!rlsEnabled.has(table)) {
+  // P1 — every public table the script leaves behind must have RLS enabled.
+  for (const [table, st] of withoutRls) {
+    if (st) {
       sink.push({
         rule: "P1",
         table,
@@ -87,8 +88,9 @@ export function lintRls(sql: string): LintResult {
       }
 
       // P9 — `using (true)` with no role gate is RLS-off for anon too. An auth.role() or auth.jwt() test can
-      // only sit in WITH CHECK here, which limits writes and not reads, so it is not a gate.
-      if (/\busing\s*\(\s*true\s*\)/i.test(s) && !/\bservice_role\b/i.test(s)) {
+      // only sit in WITH CHECK here, which limits writes and not reads, so it is not a gate. Nor is a policy that is
+      // only called service_role, or that names another role beside it.
+      if (/\busing\s*\(\s*true\s*\)/i.test(s) && !/\bto\s+"?service_role"?\s+using\b/i.test(s)) {
         sink.push({
           rule: "P9",
           table,
@@ -156,12 +158,9 @@ export function lintRls(sql: string): LintResult {
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/** the table a `CREATE POLICY ... ON <table>` targets. */
-function policyTarget(sql: string): string {
-  const m = /\bon\s+(?:only\s+)?([a-zA-Z0-9_."]+)/i.exec(sql);
-  if (!m) return "";
-  return m[1].replace(/"/g, "").replace(/^public\./i, "");
-}
+/** the table a `CREATE POLICY ... ON <table>` targets, and the one a `CREATE INDEX` does, with its columns. */
+const ON = new RegExp(String.raw`\bon\s+(?:only\s+)?${NAME}`, "id");
+const ON_COLUMNS = new RegExp(String.raw`${ON.source}\s*(?:using\s+\w+\s*)?\(([^)]*)\)`, "id");
 
 /** detect a bare auth.uid()/auth.jwt()/auth.role() or current_setting() NOT wrapped in a subselect. */
 function hasUnwrappedAuth(sql: string): boolean {
@@ -208,10 +207,10 @@ function predicateColumns(policies: readonly Statement[]): Set<string> {
 }
 
 /** {table, cols} from a CREATE INDEX ... ON <table> (col, col). */
-function indexTarget(sql: string): { table: string; cols: string[] } {
-  const m = /\bon\s+(?:only\s+)?([a-zA-Z0-9_."]+)\s*(?:using\s+\w+\s*)?\(([^)]*)\)/i.exec(sql);
+function indexTarget(st: Statement): { table: string; cols: string[] } {
+  const m = ON_COLUMNS.exec(st.sql);
   if (!m) return { table: "", cols: [] };
-  const table = m[1].replace(/"/g, "").replace(/^public\./i, "");
+  const table = nameAt(st, m);
   const cols = m[2]
     .split(",")
     .map((c) => c.trim().replace(/"/g, "").split(/\s+/)[0].toLowerCase())

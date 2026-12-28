@@ -9,6 +9,7 @@ describe("prodGuard — judges the real target, not the whole address text", () 
   it("REFUSES a local-looking address whose query replaces the host", () => {
     expect(allowed("postgresql://u:pw@localhost:5432/app?host=main.example.com")).toBe(false);
     expect(allowed("postgresql://u:pw@localhost:5432/app?sslmode=require&hostaddr=203.0.113.7")).toBe(false);
+    expect(allowed("postgresql://u:pw@localhost:5432/app?service=main")).toBe(false); // its file can name another host
   });
 
   it("REFUSES an address that lists a second host", () => {

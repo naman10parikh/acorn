@@ -44,6 +44,17 @@ fi
 
 db_url="${DATABASE_URL:-}"
 
+# Does the text name a production database? The same two patterns as namesProduction in src/sandbox/provision.ts:
+# change both (test/prod-names.test.ts compares the answers). sed and printf undo the URL escapes (%2D is a dash),
+# then tr puts each run of letters on its own line.
+names_production() {
+  local -x LC_ALL=C   # read bytes: an escape can stand for half a character, and tr would stop there
+  local text
+  text="$(printf '%s' "$1" | sed -E -e 's/\\/\\\\/g' -e 's/%([0-9A-Fa-f]{2})/\\x\1/g')"
+  [ -n "$(printf '%b' "$text" | tr -cs 'A-Za-z' '\n' |
+    grep -Ei 'production|(prod|prd)(db)?$' | grep -Eiv '^((non|pre)(prod|prd)(db)?|reproductions?)$')" ]
+}
+
 # --- is the target an explicitly dev / branch / local DB? (deterministic, no network) ---
 # Safe signals (allow push):
 #   - localhost / 127.0.0.1 / ::1 / *.local in the URL
@@ -56,7 +67,7 @@ db_url="${DATABASE_URL:-}"
 # no longer a safe signal, and (b) a `prod`/`production` marker ALWAYS wins and forces a block (see below).
 url_looks_dev() {
   # A production marker overrides every AUTO-detected safe signal (localhost/branch heuristics).
-  if printf '%s' "$1" | grep -Eqi '(^|[^a-z])(prod|production)([^a-z]|$)'; then
+  if names_production "$1"; then
     return 1
   fi
   case "$1" in

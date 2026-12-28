@@ -18,6 +18,20 @@
 import { spawnSync } from "node:child_process";
 
 /**
+ * Does the text name a production database? URL escapes are undone first, then each run of letters is read on its
+ * own, so `prod1`, `app_prd`, `myprod` and `app%2Dprod` all count. More letters after the marker make another word
+ * (`product`, `prodigy`), unless they are `db`. `nonprod` and `preprod` say that the database is not production.
+ * hooks/block-prod-push.sh holds the same two patterns: change both. test/prod-names.test.ts compares the answers.
+ */
+function namesProduction(text: string): boolean {
+  const plain = text.replace(/%([0-9a-f]{2})/gi, (_m, hex: string) => String.fromCharCode(parseInt(hex, 16)));
+  return plain
+    .toLowerCase()
+    .split(/[^a-z]+/)
+    .some((word) => /production|(prod|prd)(db)?$/.test(word) && !/^((non|pre)(prod|prd)(db)?|reproductions?)$/.test(word));
+}
+
+/**
  * Decide whether a DATABASE_URL is safe for acorn to MUTATE (apply migrations / write). acorn operates
  * BRANCH/DEV ONLY — it must never apply to production (OPINIONS §Backup, SCENARIO #8). This is deny-by-
  * default: a URL is allowed ONLY if it is positively recognized as ephemeral/local/branch.
@@ -42,17 +56,16 @@ export function prodGuard(databaseUrl: string | undefined, opts?: { devOverride?
   const url = databaseUrl.toLowerCase();
 
   // Hard refuse on any explicit production marker, even if a dev override is set (belt + suspenders).
-  // `_` is a word character, so `\bprod\b` would miss `app_prod`: only a letter or digit may join the marker.
-  if (/(?<![a-z0-9])(?:prod|prd)(?![a-z0-9])|production/.test(url)) {
+  if (namesProduction(databaseUrl)) {
     return { allowed: false, reason: "DATABASE_URL contains a production marker (prod/production) — acorn refuses to mutate production (SCENARIO #8). Use a branch/dev DB." };
   }
 
-  // Judge the host psql will connect to, not the whole text: a marker in the password or the database name
-  // says nothing about the target, `?host=`/`?hostaddr=` replaces the host, and a comma lists more hosts.
+  // Judge the host psql will connect to, not the whole text: a marker in the password or the database name says
+  // nothing about the target, `?host=`, `?hostaddr=` or a `?service=` file replaces the host, and a comma lists more.
   const host = /^[^@/]*:\/\/(?:[^@/]*@)?([^/?]*)/.exec(url)?.[1] ?? "";
   const user = /^[^@/]*:\/\/([^:@/]*)/.exec(url)?.[1] ?? "";
   const query = new URLSearchParams(url.split("?").slice(1).join("&"));
-  const oneHost = !host.includes(",") && !query.has("host") && !query.has("hostaddr");
+  const oneHost = !host.includes(",") && !query.has("host") && !query.has("hostaddr") && !query.has("service");
 
   // Positively-recognized ephemeral/local targets.
   const isLocal =
@@ -102,9 +115,13 @@ export function applySql(databaseUrl: string, sql: string, opts?: { devOverride?
   if (!psqlAvailable()) {
     return { ok: false, stdout: "", stderr: "acorn: psql not on PATH — install postgresql-client to apply against a branch/dev DB.", code: null };
   }
+  // psql must go where the checked address says: PGHOSTADDR and PGSERVICE replace the host even of a full address,
+  // and the others fill in a part it leaves out. PGSERVICEFILE can stay: it does nothing until a service is named.
+  const env = { ...process.env, PGHOSTADDR: undefined, PGSERVICE: undefined, PGHOST: undefined, PGPORT: undefined, PGDATABASE: undefined };
   const res = spawnSync("psql", [databaseUrl, "-v", "ON_ERROR_STOP=1", "-X", "-q"], {
     input: sql,
     encoding: "utf8",
+    env,
   });
   return { ok: res.status === 0, stdout: res.stdout ?? "", stderr: res.stderr ?? "", code: res.status };
 }

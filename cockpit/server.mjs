@@ -227,11 +227,25 @@ async function apiAsk(res, body) {
 }
 
 // ---- router ------------------------------------------------------------------
+
+/**
+ * May this request be answered? Its Host must name this computer: a website can point its own name at 127.0.0.1, and
+ * would then read everything. And /api, like every request that is not a plain read, answers only the cockpit's own
+ * page: a browser says in Origin and Sec-Fetch-Site who asks. Tools such as curl send neither, and still work.
+ */
+function isOwnRequest(req, path) {
+  const { host = "", origin, "sec-fetch-site": site } = req.headers;
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(host)) return false;
+  if (["GET", "HEAD"].includes(req.method) && !path.startsWith("/api")) return true;
+  return [undefined, `http://${host}`].includes(origin) && [undefined, "same-origin", "none"].includes(site);
+}
+
 const server = createServer((req, res) => {
   let url;
   try { url = new URL(req.url, `http://localhost:${PORT}`); } catch { return sendErr(res, 400, "bad request URL"); }
   const path = url.pathname;
   const qp = url.searchParams;
+  if (!isOwnRequest(req, path)) return sendErr(res, 403, "only the cockpit's own page on this computer may ask");
 
   try {
     if (req.method === "GET") {

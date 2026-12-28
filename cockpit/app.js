@@ -8,7 +8,16 @@
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const el = (tag, cls, html) => { const n = document.createElement(tag); if (cls) n.className = cls; if (html != null) n.innerHTML = html; return n; };
-const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+
+// A note is text from a file: it is shown, never run. These are the tags a Markdown renderer writes, with their exact
+// attributes; a link or an image opens a web, mail or own address. Any other tag in the rendered note prints as text.
+const NOTE_TAG = new RegExp(`^<(${[
+  "/?(h[1-6]|p|ul|ol|li|blockquote|pre|code|strong|em|del|table|thead|tbody|tr|th|td)", "/a", "br", "hr",
+  'ol start="\\d+"', 't[hd] align="\\w+"', 'code class="language-[^"]*"', 'input (checked="" )?disabled="" type="checkbox"',
+  '(a href|img src)="((https?://|mailto:)[^"]*|[^":/?#&]*([/?#][^"]*)?)"( (alt|title)="[^"]*")*',
+].join("|")})>$`, "i");
+function cleanNote(html) { return html.replace(/<[^<>]*>?/g, (tag) => (NOTE_TAG.test(tag) ? tag : esc(tag))); }
 
 async function api(path, opts) {
   const r = await fetch(path, opts);
@@ -84,7 +93,7 @@ async function openBrain(file, c) {
   if (res.error) { doc.innerHTML = `<div class="empty">${esc(res.error)}</div>`; return; }
   // render markdown; map [[wikilinks]] to clickable in-cockpit nav.
   let md = res.markdown.replace(/\[\[([^\]|]+)(?:\|[^\]]+)?\]\]/g, (_, name) => `[${name}](#wiki:${encodeURIComponent(name)})`);
-  doc.innerHTML = window.marked ? window.marked.parse(md) : `<pre>${esc(res.markdown)}</pre>`;
+  doc.innerHTML = window.marked ? cleanNote(window.marked.parse(md)) : `<pre>${esc(res.markdown)}</pre>`;
   doc.querySelectorAll('a[href^="#wiki:"]').forEach((a) => {
     a.onclick = (e) => { e.preventDefault(); const name = decodeURIComponent(a.getAttribute("href").slice(6)); resolveWiki(name, c); };
   });
@@ -108,13 +117,13 @@ register({
     const s = data.summary || { total: 0 };
 
     const dist = el("div", "panel");
-    dist.innerHTML = `<div class="panel-head"><i class="ph ph-chart-bar"></i> Distribution — ${s.total || 0} run(s)</div>
+    dist.innerHTML = `<div class="panel-head"><i class="ph ph-chart-bar"></i> Distribution — ${esc(s.total || 0)} run(s)</div>
       <div class="panel-body">
         <div class="dist-row" style="margin-bottom:10px">${chips(s.by_safety_class, safetyClass)}</div>
         <div class="dist-row" style="margin-bottom:10px">${chips(s.by_lock_class, () => "chip dim", "lock: ")}</div>
         <div style="font-size:12.5px;color:var(--ink-3)">
-          <strong style="color:var(--ink)">${s.state_mutating_runs || 0}</strong> state-mutating (carried a branch id) ·
-          avg RLS coverage <strong style="color:var(--ink)">${s.avg_rls_coverage_pct == null ? "n/a" : s.avg_rls_coverage_pct + "%"}</strong></div>
+          <strong style="color:var(--ink)">${esc(s.state_mutating_runs || 0)}</strong> state-mutating (carried a branch id) ·
+          avg RLS coverage <strong style="color:var(--ink)">${s.avg_rls_coverage_pct == null ? "n/a" : esc(s.avg_rls_coverage_pct) + "%"}</strong></div>
       </div>`;
     c.appendChild(dist);
 
@@ -127,7 +136,7 @@ register({
         <td><code>${esc(r.tool || "?")}</code></td>
         <td><span class="${safetyClass(v.safety_class)}">${esc(v.safety_class || "—")}</span></td>
         <td>${esc(v.lock_class || "none")}</td>
-        <td>${v.rls_coverage_pct == null ? "—" : v.rls_coverage_pct + "%"}</td>
+        <td>${v.rls_coverage_pct == null ? "—" : esc(v.rls_coverage_pct) + "%"}</td>
         <td>${r.branch ? `<code>${esc(r.branch)}</code>` : "—"}</td>
         <td class="verdict-detail">${esc((r.detail || "").slice(0, 120))}</td></tr>`;
     }).join("") : `<tr><td colspan="7" class="empty">No runs yet — run an acorn command (it appends here).</td></tr>`;
@@ -143,7 +152,7 @@ function chips(obj, classFn, prefix = "") {
   obj = obj || {};
   const keys = Object.keys(obj);
   if (!keys.length) return `<span class="chip dim">none</span>`;
-  return keys.map((k) => `<span class="${classFn(k)}">${esc(prefix + k)} · ${obj[k]}</span>`).join("");
+  return keys.map((k) => `<span class="${classFn(k)}">${esc(prefix + k)} · ${esc(obj[k])}</span>`).join("");
 }
 
 // =============================================================== 3 · EVALS ====
@@ -163,7 +172,7 @@ register({
       <div><div style="font-size:11px;text-transform:uppercase;letter-spacing:0.6px;color:var(--ink-4)">Acceptance test (G1)</div>
         <div style="font-family:'Instrument Serif',serif;font-size:22px;color:var(--ink)">acorn schema → migrations applied + RLS verified</div></div>
       <div style="margin-left:auto;display:flex;gap:10px;align-items:center">
-        <span class="chip ${l1ok ? "ok" : "warn"}">L1 ${typeof l1pass === "number" ? `${l1pass}/${l1total}` : (l1.exit === 0 ? "pass" : "see CI")}</span>
+        <span class="chip ${l1ok ? "ok" : "warn"}">L1 ${typeof l1pass === "number" ? esc(`${l1pass}/${l1total}`) : (l1.exit === 0 ? "pass" : "see CI")}</span>
         <span class="chip l2">gated in CI</span></div></div>`;
     c.appendChild(badge);
 

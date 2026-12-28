@@ -118,6 +118,43 @@ describe("lintMigration — P14: a lock-taking migration with no SET lock_timeou
   });
 });
 
+describe("lintMigration and safeMigration — inputs that broke the rule in test/generated-inputs.test.ts", () => {
+  const ON = "SET lock_timeout = '3s';\n";
+
+  it("flags a type change and SET NOT NULL without the word COLUMN", () => {
+    expect(rules(`${ON}ALTER TABLE orders ALTER amount TYPE bigint;`)).toEqual(["P11"]);
+    expect(rules(`${ON}ALTER TABLE orders ALTER amount SET NOT NULL;`)).toEqual(["P10"]);
+  });
+
+  it("flags a foreign key whose constraint name is in another alphabet", () => {
+    expect(rules(`${ON}ALTER TABLE orders ADD CONSTRAINT правило FOREIGN KEY (user_id) REFERENCES users (id);`)).toEqual(["P10"]);
+  });
+
+  it("does NOT flag a column that is named index or type", () => {
+    expect(rules("CREATE TABLE questions (id uuid, index int);")).toEqual([]);
+    expect(rules(`${ON}ALTER TABLE orders ALTER COLUMN type SET DEFAULT 'x';`)).toEqual([]);
+  });
+
+  it("passes the three safe steps to SET NOT NULL, for the validated column only", () => {
+    const { sql } = safeMigration(`ALTER TABLE users ALTER COLUMN "Email Address" SET NOT NULL;`);
+    expect(sql).toContain(`VALIDATE CONSTRAINT "users_Email Address_not_null";`);
+    expect(rules(sql)).toEqual([]);
+    expect(rules(`${sql}\nALTER TABLE users ALTER COLUMN "Phone Numbers" SET NOT NULL;`)).toEqual(["P10"]);
+  });
+
+  it("turns the lock timeout on when the script sets it to 0, as pg_dump does, or sets it too late", () => {
+    const ddl = "ALTER TABLE users DROP COLUMN legacy_flag;";
+    for (const script of [`SET statement_timeout = 0;\nSET lock_timeout = 0;\n${ddl}`, `SET lock_timeout TO DEFAULT;\n${ddl}`, `${ddl}\n${ON}`]) {
+      expect(rules(safeMigration(script).sql), script).toEqual(["P13"]);
+    }
+  });
+
+  it("keeps the names in a rewrite when they need quotes or are in another alphabet", () => {
+    expect(safeMigration("ALTER TABLE заказы ADD CONSTRAINT c CHECK (a > 0);").sql).toContain("ALTER TABLE заказы VALIDATE CONSTRAINT c;");
+    expect(safeMigration(`ALTER TABLE users RENAME COLUMN "Full Name" TO full_name;`).sql).toContain(`UPDATE users SET full_name = "Full Name";`);
+  });
+});
+
 describe("lintMigration — the hardened fixture is clean", () => {
   it("finds ZERO error-severity violations on safe-migration.sql", () => {
     const result = lintMigration(fixture("safe-migration.sql"));

@@ -183,6 +183,41 @@ describe("lintRls — quoted table names are linted like plain ones", () => {
   });
 });
 
+describe("lintRls — inputs that broke the rule in test/generated-inputs.test.ts", () => {
+  const p1 = (sql: string): string[] => lintRls(sql).violations.filter((v) => v.rule === "P1").map((v) => v.table);
+
+  it("flags a table whose name has a space or a dash, or is in another alphabet", () => {
+    expect(p1(`CREATE TABLE "Order Details" (id uuid);`)).toEqual(["Order Details"]);
+    expect(p1(`CREATE TABLE public."user-profiles" (id uuid);`)).toEqual(["user-profiles"]);
+    expect(p1("CREATE TABLE пользователи (id uuid);")).toEqual(["пользователи"]);
+  });
+
+  it("flags a table whose RLS is turned off, or that is dropped and created again", () => {
+    expect(p1("ALTER TABLE public.tickets DISABLE ROW LEVEL SECURITY;")).toEqual(["tickets"]);
+    const on = "CREATE TABLE a (id int); ALTER TABLE a ENABLE ROW LEVEL SECURITY;";
+    expect(p1(`${on} DROP TABLE a; CREATE TABLE a (id int);`)).toEqual(["a"]);
+  });
+
+  it("does not count RLS that is turned on only inside a comment that holds another comment", () => {
+    expect(p1("CREATE TABLE a (id int);\n/* later: /* needs a policy */ ALTER TABLE a ENABLE ROW LEVEL SECURITY; */")).toEqual(["a"]);
+  });
+
+  it("flags an unlogged table, and the tables after a name with dollar signs", () => {
+    expect(p1("CREATE UNLOGGED TABLE events (id uuid);")).toEqual(["events"]);
+    expect(p1("CREATE TABLE a$b$c (id int); CREATE TABLE z (id int);")).toEqual(["a$b$c", "z"]);
+  });
+
+  it("does NOT flag P1 when RLS is on, with IF EXISTS or another case", () => {
+    expect(p1("CREATE TABLE a (id int); ALTER TABLE IF EXISTS public.a ENABLE ROW LEVEL SECURITY;")).toEqual([]);
+    expect(p1("CREATE TABLE Tickets (id int); ALTER TABLE tickets ENABLE ROW LEVEL SECURITY;")).toEqual([]);
+  });
+
+  it("flags using(true) for signed-in users beside service_role, and under the name service_role (P9)", () => {
+    expect(rules("CREATE POLICY p ON a TO authenticated, service_role USING (true);")).toContain("P9");
+    expect(rules("CREATE POLICY service_role ON a USING (true);")).toContain("P9");
+  });
+});
+
 describe("lintRls — the hardened fixture is clean", () => {
   it("finds ZERO error-severity violations on safe-rls.sql", () => {
     const result = lintRls(fixture("safe-rls.sql"));

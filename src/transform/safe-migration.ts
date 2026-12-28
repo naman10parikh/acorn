@@ -10,9 +10,11 @@
 //
 // [EXPERTISE-MAP §3d, SCENARIO #4/#5]
 
-import { splitStatements, stripNoise, type Statement } from "../lint/sql-util.js";
+import { ADD_FOREIGN_KEY, CHANGE_TYPE, CREATE_INDEX, SET_NOT_NULL, setsLockTimeout } from "../lint/migration.js";
+import { NAME, splitStatements, stripNoise, type Statement } from "../lint/sql-util.js";
 
 const LOCK_TIMEOUT_STMT = "SET lock_timeout = '3s';";
+const ADD_CHECK = new RegExp(String.raw`\badd\s+(?:constraint\s+${NAME}\s+)?check\b`, "i");
 
 export interface SafeRewrite {
   /** the rewritten SQL script (ready to review → apply on a branch) */
@@ -26,15 +28,19 @@ export function safeMigration(input: string): SafeRewrite {
   const notes: string[] = [];
   const out: string[] = [];
 
-  const alreadyHasLockTimeout = statements.some((s) => /\bset\s+lock_timeout\b/i.test(s.sql));
-  if (!alreadyHasLockTimeout) {
+  let lockTimeoutOn = false;
+  const turnOn = (): void => {
     out.push(`${LOCK_TIMEOUT_STMT}  -- acorn: fail fast, never queue behind a long query (P14)`);
     notes.push("Injected SET lock_timeout='3s' (P14 — a waiting AccessExclusive lock freezes the whole table).");
-  }
+    lockTimeoutOn = true;
+  };
+  if (statements.every((st) => setsLockTimeout(st) === null)) turnOn();
 
   for (const st of statements) {
-    const rewritten = rewriteStatement(st, notes);
-    out.push(rewritten);
+    // The script's own setting can come too late, or turn the timeout off: pg_dump writes `SET lock_timeout = 0` at the top.
+    lockTimeoutOn = setsLockTimeout(st) ?? lockTimeoutOn;
+    if (!lockTimeoutOn && /^(?:alter|create|drop|truncate|reindex|cluster|lock)\b/i.test(st.sql)) turnOn();
+    out.push(rewriteStatement(st, notes));
   }
 
   return { sql: out.join("\n"), notes };
@@ -51,15 +57,15 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   const s = st.sql;
 
   // Several actions in one ALTER TABLE → one statement per action: the rewrites below handle one action each.
-  if (/\badd\s+(?:constraint\s+(?:"[^"]*"|\w+)\s+)?(?:check|foreign\s+key)\b|\bset\s+not\s+null\b/i.test(s)) {
+  if (ADD_CHECK.test(s) || ADD_FOREIGN_KEY.test(s) || SET_NOT_NULL.test(s)) {
     const actions = alterActions(raw);
     if (actions.length > 1) {
-      return actions.map((a) => rewriteStatement({ sql: stripNoise(a), raw: a, line: st.line }, notes)).join("\n");
+      return actions.map((a) => rewriteStatement({ sql: stripNoise(a), source: a, raw: a, line: st.line }, notes)).join("\n");
     }
   }
 
   // CREATE INDEX → CREATE INDEX CONCURRENTLY (P12)
-  if (/\bcreate\b/i.test(s) && /\bindex\b/i.test(s) && !/\bconcurrently\b/i.test(s)) {
+  if (CREATE_INDEX.test(s)) {
     const fixed = raw.replace(/\bcreate\s+(unique\s+)?index\b/i, (_m, uniq) =>
       `CREATE ${uniq ? "UNIQUE " : ""}INDEX CONCURRENTLY`,
     );
@@ -82,7 +88,7 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   }
 
   // ADD FOREIGN KEY → NOT VALID + VALIDATE (P10)
-  if (/\badd\s+(?:constraint\s+(?:"[^"]*"|\w+)\s+)?foreign\s+key\b/i.test(s) && !/\bnot\s+valid\b/i.test(s)) {
+  if (ADD_FOREIGN_KEY.test(s) && !/\bnot\s+valid\b/i.test(s)) {
     const name = /\badd\s+constraint\b/i.test(s) ? constraintName(raw) : "";
     const table = alterTarget(raw);
     notes.push("ADD FOREIGN KEY split into NOT VALID + VALIDATE (P10).");
@@ -93,11 +99,11 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   }
 
   // SET NOT NULL → CHECK NOT VALID → VALIDATE → SET NOT NULL (P10, PG12+ skips the scan)
-  // The word COLUMN is optional in Postgres, here and for TYPE below.
-  if (/\balter\s+(?:column\s+)?(?:(?:"[^"]*")+|[^\s"]+)\s+set\s+not\s+null\b/i.test(s)) {
+  if (SET_NOT_NULL.test(s)) {
     const table = alterTarget(raw);
     const col = columnFromSetNotNull(raw);
-    const cname = `${stripSchema(table)}_${col.replace(/"/g, "")}_not_null`;
+    const name = `${stripSchema(table)}_${col.replace(/"/g, "")}_not_null`;
+    const cname = /^\w+$/.test(name) ? name : `"${name}"`;
     notes.push(`SET NOT NULL rewritten as CHECK NOT VALID → VALIDATE → SET NOT NULL (P10 — PG12+ then skips the table scan).`);
     return [
       `ALTER TABLE ${table} ADD CONSTRAINT ${cname} CHECK (${col} IS NOT NULL) NOT VALID;`,
@@ -108,7 +114,7 @@ function rewriteStatement(st: Statement, notes: string[]): string {
 
   // ALTER COLUMN TYPE → an expand/contract scaffold (cannot be auto-rewritten safely; emit the plan) (P11)
   // TYPE must follow the column name: a column that is itself named `type` is not a type change.
-  if (/\balter\s+table\b[\s\S]*\balter\s+(?:column\s+)?(?!column\b)(?:(?:"[^"]*")+|[^\s"]+)\s+(?:set\s+data\s+)?type\b/i.test(s)) {
+  if (CHANGE_TYPE.test(s)) {
     const table = alterTarget(raw);
     notes.push("ALTER COLUMN TYPE replaced with an expand/contract scaffold (P11 — a bare type change rewrites the table under AccessExclusive).");
     return [
@@ -155,7 +161,7 @@ function stripLeadingComments(raw: string): string {
 
 /** Split `ALTER TABLE t a, b` into `ALTER TABLE t a` and `ALTER TABLE t b` (top-level commas only). */
 function alterActions(raw: string): string[] {
-  const head = /^\s*alter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?(?:"[^"]*"|[\w.])+/i.exec(raw)?.[0];
+  const head = new RegExp(String.raw`^\s*${ALTER_TABLE}`, "i").exec(raw)?.[0];
   if (!head) return [raw];
   const code = stripNoise(raw); // same length as raw, with comments and strings blanked
   const actions: string[] = [];
@@ -173,8 +179,10 @@ function alterActions(raw: string): string[] {
   return actions;
 }
 
+const ALTER_TABLE = String.raw`\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${NAME}`;
+
 function alterTarget(sql: string): string {
-  const m = /\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?((?:"[^"]*"|[\w.])+)/i.exec(sql);
+  const m = new RegExp(ALTER_TABLE, "i").exec(sql);
   return m ? m[1] : "<table>";
 }
 
@@ -183,18 +191,18 @@ function stripSchema(t: string): string {
 }
 
 function constraintName(sql: string): string {
-  const m = /\badd\s+constraint\s+((?:"[^"]*")+|\w+)/i.exec(sql);
+  const m = new RegExp(String.raw`\badd\s+constraint\s+${NAME}`, "i").exec(sql);
   return m ? m[1] : "<constraint>";
 }
 
 function columnFromSetNotNull(sql: string): string {
-  const m = /\balter\s+(?:column\s+)?((?:"[^"]*")+|\w+)\s+set\s+not\s+null\b/i.exec(sql);
+  const m = SET_NOT_NULL.exec(sql);
   return m ? m[1] : "<col>"; // keep the quotes: Postgres folds an unquoted name to lower case
 }
 
 function renameParts(sql: string): { table: string; from: string; to: string } {
   const table = alterTarget(sql);
-  const m = /\brename\s+column\s+([a-zA-Z0-9_"]+)\s+to\s+([a-zA-Z0-9_"]+)/i.exec(sql);
+  const m = new RegExp(String.raw`\brename\s+column\s+${NAME}\s+to\s+${NAME}`, "i").exec(sql);
   return {
     table,
     from: m ? m[1] : "<old>", // keep the quotes, as in columnFromSetNotNull

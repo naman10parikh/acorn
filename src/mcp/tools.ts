@@ -96,10 +96,10 @@ function resolveSql(value: string): string {
   } catch {
     // unreadable: fall through to the check below
   }
-  // One word made only of path characters, or ending in .sql, is a file or folder name and not SQL. Linting that
-  // text would report a clean pass on something nobody read. The message is the same whether or not the path
-  // exists, so it does not reveal which files exist.
-  if (/^(?:[\w.~:\\/-]+|\S+\.sql)$/i.test(value.trim())) {
+  // One word made only of path characters, or one line that ends in .sql or starts as only a path can (/, ~, ., \, C:),
+  // is a file or folder name and not SQL. Linting that text would report a clean pass on something nobody read. The
+  // message is the same whether or not the path exists, so it does not reveal which files exist.
+  if (/^(?:(?:[\w.~:\\/-]|[^\x00-\x7f])+|[^;\n]*\.sql|(?:[~.\\]|\/(?!\*)|[a-z]:[\\/]).*)$/i.test(value.trim())) {
     throw new Error("'sql' looks like a path with no .sql this server can read, so nothing was checked. It reads files only inside its own package: pass the SQL text inline.");
   }
   return value;

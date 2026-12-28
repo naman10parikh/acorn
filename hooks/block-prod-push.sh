@@ -57,7 +57,7 @@ names_production() {
 
 # --- is the target an explicitly dev / branch / local DB? (deterministic, no network) ---
 # Safe signals (allow push):
-#   - localhost / 127.0.0.1 / ::1 / *.local in the URL
+#   - localhost / 127.0.0.1 / ::1 / *.local as the host of the URL
 #   - an explicit opt-in env: ACORN_DEV_DB or ACORN_ALLOW_PUSH set to a truthy value
 #   - an UNAMBIGUOUS branch marker in the URL — a compound token a branch provider emits
 #     (`-branch-`, `_branch_`, `/branch_`, or `acorn_branch`), NOT a bare `branch` substring.
@@ -70,11 +70,18 @@ url_looks_dev() {
   if names_production "$1"; then
     return 1
   fi
-  case "$1" in
-    *localhost*|*127.0.0.1*|*'::1'*|*.local*|*.local:*) return 0 ;;
+  # Judge where the push goes, not the whole text: a login or a query value can hold any word, and a query or a list
+  # can name another host.
+  local target host
+  target="$(printf '%s' "$1" | sed -E -e "s#[\"']##g" -e 's#^[^@/]*://([^@/]*@)?##' -e 's#[?].*$##')"   # host:port/database
+  host="${target%%/*}"
+  case "$1" in *[?\&]host=*) return 1 ;; esac
+  case "$host" in
+    *,*) return 1 ;;
+    localhost|localhost:*|127.0.0.1|127.0.0.1:*|'[::1]'|'[::1]:'*|*.local|*.local:*) return 0 ;;
   esac
   # Unambiguous branch markers only (compound delimiters), so `*-prod*` hosts/db-names don't match.
-  printf '%s' "$1" | grep -Eqi '(-branch-|_branch_|/branch_|[/_-]acorn_branch([^a-z]|$))'
+  printf '%s' "$target" | grep -Eqi '(-branch-|_branch_|/branch_|[/_-]acorn_branch([^a-z]|$))'
 }
 
 is_safe=0

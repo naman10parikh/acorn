@@ -60,18 +60,19 @@ export function prodGuard(databaseUrl: string | undefined, opts?: { devOverride?
     return { allowed: false, reason: "DATABASE_URL contains a production marker (prod/production) — acorn refuses to mutate production (SCENARIO #8). Use a branch/dev DB." };
   }
 
-  // Judge the host psql will connect to, not the whole text: a marker in the password or the database name says
-  // nothing about the target, `?host=`, `?hostaddr=` or a `?service=` file replaces the host, and a comma lists more.
-  const host = /^[^@/]*:\/\/(?:[^@/]*@)?([^/?]*)/.exec(url)?.[1] ?? "";
-  const user = /^[^@/]*:\/\/([^:@/]*)/.exec(url)?.[1] ?? "";
-  const query = new URLSearchParams(url.split("?").slice(1).join("&"));
-  const oneHost = !host.includes(",") && !query.has("host") && !query.has("hostaddr") && !query.has("service");
+  // Judge the host psql will connect to, not the whole text: a marker in the password, the role or the database name
+  // says nothing about the target, `?host=`, `?hostaddr=` or a `?service=` file replaces the host (psql ignores spaces
+  // around the name), and a comma lists more, also written %2C. psql reads text without postgres:// as key=value pairs.
+  const host = /^postgres(?:ql)?:\/\/(?:[^@/]*@)?([^/?]*)/.exec(url)?.[1] ?? "";
+  const project = /^postgres(?:ql)?:\/\/[^.:@/]*\.([^:@/]*)/.exec(url)?.[1] ?? ""; // a pooler user is role.project
+  const query = [...new URLSearchParams(url.split("?").slice(1).join("&")).keys()].map((key) => key.trim());
+  const oneHost = !/[,%]/.test(host) && !query.some((key) => ["host", "hostaddr", "service"].includes(key));
 
   // Positively-recognized ephemeral/local targets.
   const isLocal =
-    oneHost && /^[^@/]*:\/\/[^@/]*@(?:(?:localhost|127\.0\.0\.1|0\.0\.0\.0|postgres|db|host\.docker\.internal)[:\/]|\[::1\])/.test(url);
-  const isNeonBranch = oneHost && /\.neon\.tech\b/.test(host) && /(br-|branch)/.test(host);
-  const isSupabaseBranch = oneHost && /supabase\.(co|com)\b/.test(host) && /(branch|-dev|preview)/.test(`${user}@${host}`);
+    oneHost && /^postgres(?:ql)?:\/\/[^@/]*@(?:(?:localhost|127\.0\.0\.1|0\.0\.0\.0|postgres|db|host\.docker\.internal)[:\/]|\[::1\])/.test(url);
+  const isNeonBranch = oneHost && /\.neon\.tech(:|$)/.test(host) && /(br-|branch)/.test(host);
+  const isSupabaseBranch = oneHost && /\.supabase\.(co|com)(:|$)/.test(host) && /(branch|-dev|preview)/.test(`${project}@${host}`);
 
   if (isLocal) return { allowed: true, reason: "local/containerized Postgres (localhost / docker host) — safe to mutate (ephemeral)." };
   if (isNeonBranch) return { allowed: true, reason: "Neon branch endpoint — safe to mutate (branch is throwaway, merged/destroyed on completion)." };

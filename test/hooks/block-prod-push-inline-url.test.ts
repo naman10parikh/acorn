@@ -25,6 +25,18 @@ describe("block-prod-push — inline targets", () => {
     expect(run("npx drizzle-kit push --dialect postgresql --url postgres://u:pw@db.acme-prod.com/app")).toBe(2);
   });
 
+  it("BLOCKS a remote host when only the login, the query or a longer name says localhost", () => {
+    for (const url of [
+      "postgres://localhost:pw@db.acme.com/app",
+      "postgres://u:pw@db.acme.com/app?application_name=localhost",
+      "postgres://u:pw@db.localytics.com/app",
+      "postgres://u:pw@localhost:5432/app?host=db.acme.com",
+      "postgres://u:pw@localhost:5432,db.acme.com:5432/app",
+    ]) {
+      expect(run(`npx drizzle-kit push --url ${url}`), url).toBe(2);
+    }
+  });
+
   it("still ALLOWS a local push, with or without an inline local address", () => {
     expect(run("npx drizzle-kit push")).toBe(0);
     expect(run(`DATABASE_URL="${LOCAL}" npx drizzle-kit push`)).toBe(0);

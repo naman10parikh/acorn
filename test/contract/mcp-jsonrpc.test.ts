@@ -23,8 +23,8 @@ const SERVER = join(process.cwd(), "dist", "mcp", "server.js");
 
 /**
  * Drive the stdio MCP server with one or more JSON-RPC frames. We pipe all frames in on stdin at once; the
- * server is line-delimited (one request per line) and the readline `close` handler exits cleanly when stdin
- * ends, so spawnSync returns after every line is processed. Returns the parsed response objects (in order),
+ * server is line-delimited (one request per line) and ends by itself when stdin does, so spawnSync returns
+ * after every line is processed. Returns the parsed response objects (in order),
  * skipping blank lines (notifications produce no output, per the JSON-RPC spec).
  */
 function rpc(frames: object[]): Array<Record<string, unknown>> {
@@ -275,5 +275,39 @@ describe("MCP JSON-RPC contract — the stdio server (PLAN §9 Contract layer)",
   it("a non-2.0 jsonrpc field → JSON-RPC invalid-request error -32600", () => {
     const resp = one({ jsonrpc: "1.0" as unknown as "2.0", id: 13, method: "tools/list" });
     expect((resp.error as { code: number }).code).toBe(-32600);
+  });
+
+  it("a line that holds only null, a number, a text or a list → -32600 with id null, and the server goes on", () => {
+    const answers = rpc([null, 5, "text", [], { jsonrpc: "2.0", id: 14, method: "ping" }] as object[]);
+    expect(answers.pop()).toEqual({ jsonrpc: "2.0", id: 14, result: {} });
+    expect(answers.map((a) => [a.id, (a.error as { code: number }).code])).toEqual(Array(4).fill([null, -32600]));
+  });
+
+  it("a text that holds U+2028 and U+2029, not escaped → one request and one answer", () => {
+    // JSON allows both inside a text, so they do not end the line.
+    const sql = `create table t (note text default '${String.fromCharCode(0x2028, 0x2029)}');`;
+    const resp = one({ jsonrpc: "2.0", id: 16, method: "tools/call", params: { name: "acorn_rls_lint", arguments: { sql } } });
+    expect(resp.id).toBe(16);
+    expect((resp.result as { isError: boolean }).isError).toBe(false);
+  });
+
+  it("a long last line with no newline → its whole answer, though stdin has ended", () => {
+    const sql = `SELECT '${"表".repeat(200_000)}';`;
+    const input = JSON.stringify({ jsonrpc: "2.0", id: 17, method: "tools/call", params: { name: "acorn_migration_safe", arguments: { sql } } });
+    const res = spawnSync("node", [SERVER], { input, encoding: "utf8" });
+    const { result } = JSON.parse(res.stdout) as { result: { content: Array<{ text: string }> } };
+    expect((JSON.parse(result.content[0].text) as { rewritten_sql: string }).rewritten_sql.includes(sql)).toBe(true);
+  });
+
+  it("a tool and a method that are both named toString → an error, never a success", () => {
+    const frames = [{ method: "tools/call", params: { name: "toString", arguments: {} } }, { method: "toString" }];
+    const answers = rpc(frames.map((frame, i) => ({ jsonrpc: "2.0", id: 18 + i, ...frame })));
+    expect(answers.map((a) => [a.id, (a.error as { code: number } | undefined)?.code])).toEqual([[18, -32601], [19, -32601]]);
+  });
+
+  it("a message without an id is a notification → no answer at all, whatever its method", () => {
+    const silent = ["notifications/cancelled", "initialize", "tools/list", "tools/call", "no/such/method"];
+    const answers = rpc([...silent.map((method) => ({ jsonrpc: "2.0", method })), { jsonrpc: "2.0", id: 15, method: "ping" }]);
+    expect(answers).toEqual([{ jsonrpc: "2.0", id: 15, result: {} }]);
   });
 });

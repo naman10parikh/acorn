@@ -14,6 +14,10 @@ const UNREADABLE = [
   "no_such_folder",
   ".", // a folder with no .sql file in it
   "package.json", // exists in the package, but is not .sql
+  "/Users/ann/My Project/migrations/0001_init.sql", // a space
+  "/Users/ann/My Project/migrations",
+  "C:\\Users\\Ann Lee\\migrations",
+  "/Users/josé/app/migrations", // another alphabet
 ];
 
 describe("MCP sql argument: a path that cannot be read", () => {

@@ -149,3 +149,12 @@ describe("cockpit: text from outside", () => {
     expect(await note("# A <b>\n[[OPINIONS]]", open(answers, null))).toBe("<pre># A &lt;b&gt;\n[[OPINIONS]]</pre>");
   });
 });
+
+describe("scripts from the web", () => {
+  it("run only as the exact file we chose", () => {
+    const page = readFileSync(fileURLToPath(new URL("../../cockpit/index.html", import.meta.url)), "utf8");
+    const fromWeb = page.match(/<script[^>]*https:[^>]*>/g) ?? [];
+    expect(fromWeb).toHaveLength(1);
+    for (const tag of fromWeb) expect(tag).toMatch(/@\d+\.\d+\.\d+\/\S+ integrity="sha256-[^"]{44}" crossorigin="anonymous"/);
+  });
+});

@@ -10,7 +10,7 @@
 //
 // [EXPERTISE-MAP §3d, SCENARIO #4/#5]
 
-import { ADD_FOREIGN_KEY, CHANGE_TYPE, CREATE_INDEX, SET_NOT_NULL, setsLockTimeout } from "../lint/migration.js";
+import { ADD_FOREIGN_KEY, CHANGE_TYPE, CREATE_INDEX, SETS_LOCK_TIMEOUT, SET_NOT_NULL, followLockTimeout, lintMigration } from "../lint/migration.js";
 import { NAME, splitStatements, stripNoise, type Statement } from "../lint/sql-util.js";
 
 const LOCK_TIMEOUT_STMT = "SET lock_timeout = '3s';";
@@ -28,18 +28,24 @@ export function safeMigration(input: string): SafeRewrite {
   const notes: string[] = [];
   const out: string[] = [];
 
-  let lockTimeoutOn = false;
+  const timeoutAfter = followLockTimeout();
   const turnOn = (): void => {
     out.push(`${LOCK_TIMEOUT_STMT}  -- acorn: fail fast, never queue behind a long query (P14)`);
     notes.push("Injected SET lock_timeout='3s' (P14 — a waiting AccessExclusive lock freezes the whole table).");
-    lockTimeoutOn = true;
+    timeoutAfter(splitStatements(LOCK_TIMEOUT_STMT)[0]);
   };
-  if (statements.every((st) => setsLockTimeout(st) === null)) turnOn();
+  if (!statements.some((st) => SETS_LOCK_TIMEOUT.test(st.sql))) turnOn();
 
   for (const st of statements) {
     // The script's own setting can come too late, or turn the timeout off: pg_dump writes `SET lock_timeout = 0` at the top.
-    lockTimeoutOn = setsLockTimeout(st) ?? lockTimeoutOn;
-    if (!lockTimeoutOn && /^(?:alter|create|drop|truncate|reindex|cluster|lock)\b/i.test(st.sql)) turnOn();
+    if (!timeoutAfter(st) && /^(?:alter|create|do|drop|truncate|reindex|cluster|lock)\b/i.test(st.sql)) turnOn();
+    // A DO block is a program: its statements stay as they are, so say which of them the lint still flags.
+    const held = /^do\b/i.test(st.sql) ? lintMigration(st.raw).violations.filter((v) => v.severity === "error" && v.rule !== "P14") : [];
+    if (held.length > 0) {
+      const flagged = [...new Set(held.map((v) => v.rule))].join(", ");
+      out.push(`-- acorn: NOT rewritten, because it is in a DO block (${flagged}). Move the flagged statement out of the block, then run this again.`);
+      notes.push(`A DO block was left as it is, and it still holds what the lint flags (${flagged}). Move that statement out of the block.`);
+    }
     out.push(rewriteStatement(st, notes));
   }
 

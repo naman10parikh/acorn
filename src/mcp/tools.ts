@@ -90,20 +90,32 @@ function resolveSql(value: string): string {
       if (st.isFile() && abs.endsWith(".sql")) return readFileSync(abs, "utf8");
       if (st.isDirectory()) {
         const files = readdirSync(abs).filter((f) => f.endsWith(".sql")).sort();
-        if (files.length > 0) return files.map((f) => readFileSync(join(abs, f), "utf8")).join("\n");
+        if (files.length > 0) return files.map((f) => readFileSync(join(abs, f), "utf8")).join("\n;\n"); // the last statement of a file needs no ";"
       }
     }
   } catch {
     // unreadable: fall through to the check below
   }
   // One word made only of path characters, or one line that ends in .sql or starts as only a path can (/, ~, ., \, C:),
-  // is a file or folder name and not SQL. Linting that text would report a clean pass on something nobody read. The
-  // message is the same whether or not the path exists, so it does not reveal which files exist.
-  if (/^(?:(?:[\w.~:\\/-]|[^\x00-\x7f])+|[^;\n]*\.sql|(?:[~.\\]|\/(?!\*)|[a-z]:[\\/]).*)$/i.test(value.trim())) {
+  // is a file or folder name and not SQL. So is one line with a slash and nothing that SQL has around one, and one line
+  // that does not begin with the first word of a Postgres command. Linting that text would report a clean pass on
+  // something nobody read. The message is the same whether or not the path exists, so it does not reveal which files exist.
+  const text = value.trim();
+  const path = /^(?:(?:[\w.~:\\/-]|[^\x00-\x7f])+|[^;\n]*\.sql|(?:[~.\\]|\/(?!\*)|[a-z]:[\\/]).*|(?!select\b|.*--)[^;\n()'"=,*]*[\\/][^;\n()'"=,*]*)$/i;
+  if (path.test(text) || (/^[^;\n]+$/.test(text) && !SQL_START.test(text))) {
     throw new Error("'sql' looks like a path with no .sql this server can read, so nothing was checked. It reads files only inside its own package: pass the SQL text inline.");
   }
   return value;
 }
+
+/** A comment, or the first word of each command that Postgres has. */
+const SQL_START = new RegExp(
+  "^(?:--|/\\*|\\(|(?:abort|alter|analy[sz]e|begin|call|checkpoint|close|cluster|comment|commit|copy|create|deallocate|declare|delete|" +
+    "discard|do|drop|end|execute|explain|fetch|grant|import|insert|listen|load|lock|merge|move|notify|prepare|reassign|refresh|" +
+    "reindex|release|reset|revoke|rollback|savepoint|security|select|set|show|start|table|truncate|unlisten|update|" +
+    "vacuum|values|with)\\b)",
+  "i",
+);
 
 /** The 12 acorn tools (PLAN §4 MCP list). CLI only: `migration apply`, `migration ledger-backfill`, `vector recall`. */
 export const TOOLS: readonly ToolDef[] = [

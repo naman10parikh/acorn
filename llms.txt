@@ -94,4 +94,4 @@ Wiring: [.mcp.json](./.mcp.json) — the `acorn` server straight from GitHub (`n
 
 ## The acceptance test (the bar)
 `acorn schema "a multi-tenant helpdesk: orgs have members; members file tickets; tickets have messages" --provider supabase --apply --verify-rls`
-→ migrations applied on a fresh DB + one table read **as `anon`**, which must see no rows or be denied. Green in CI via `.github/workflows/acceptance.yml`. This is the operational definition of "world's best database employee."
+→ migrations applied on a fresh DB + one table read **as `anon`**, which must be denied, or see no rows while RLS is on. Green in CI via `.github/workflows/acceptance.yml`. This is the operational definition of "world's best database employee."

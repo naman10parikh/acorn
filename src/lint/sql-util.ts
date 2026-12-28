@@ -10,12 +10,14 @@
 export interface Statement {
   /** statement text with line-comments, block-comments, and string/identifier literals neutralized */
   readonly sql: string;
-  /** the original text at the same offsets as `sql`, so `nameAt` can read a name that `sql` blanks */
+  /** the original text, from the character where `sql` starts, so `nameAt` can read a name that `sql` blanks */
   readonly source: string;
   /** the original (un-stripped) statement text, for echoing back in messages */
   readonly raw: string;
   /** 1-based line number where this statement starts */
   readonly line: number;
+  /** true for a statement in the body of a DO block, which is PL/pgSQL */
+  readonly inDo?: boolean;
 }
 
 /**
@@ -162,7 +164,28 @@ function pushStatement(
   const lead = strippedSlice.length - strippedSlice.replace(/^\s+/, "").length;
   const line = lineAt(original, from + lead);
   const sql = strippedSlice.trim();
-  out.push({ sql, source: rawSlice.slice(lead, lead + sql.length), raw: rawSlice.trim(), line });
+  out.push({ sql, source: rawSlice.slice(lead), raw: rawSlice.trim(), line });
+}
+
+const DO_BODY = /^do\b[^$']*(?:(\$\w*\$)([\s\S]*?)\1|'((?:[^']|'')*)')/id;
+/** What can stand before a statement in PL/pgSQL: BEGIN, IF ... THEN, ELSE, LOOP. */
+const BLOCK_WORDS = /^[\s\S]*?\b(?:begin|then|else|loop)\s+(?=(?:alter|create|drop|reset|set)\b)/i;
+
+/**
+ * The statements that Postgres runs: as `splitStatements` gives them, with the statements in the body of each DO block in
+ * place of the block, read as if every condition in it holds. SQL that a block builds as text for EXECUTE is not read.
+ */
+export function executedStatements(sql: string): Statement[] {
+  return splitStatements(sql).flatMap((st) => {
+    const block = DO_BODY.exec(st.source);
+    const start = (block?.indices?.[2] ?? block?.indices?.[3])?.[0];
+    if (!block || start === undefined) return [st];
+    return executedStatements(block[2] ?? block[3].replace(/''/g, "'")).map((inner) => {
+      const at = BLOCK_WORDS.exec(inner.sql)?.[0].length ?? 0;
+      const line = st.line + lineAt(st.source, start) + lineAt(inner.source, at) + inner.line - 3;
+      return { sql: inner.sql.slice(at), source: inner.source.slice(at), raw: inner.raw, line, inDo: true };
+    });
+  });
 }
 
 /** 1-based line number of byte offset `off` in `text`. */
@@ -191,24 +214,34 @@ export function hasSeq(sql: string, ...tokens: string[]): boolean {
 export const NAME = String.raw`((?:"[^"]*"|[\w$.]|[^\x00-\x7f])+)`;
 
 /**
- * The name that `group` of a match on `st.sql` stands for (the regex needs the `d` flag), read as Postgres reads it: a
- * quoted name exactly, any other in lower case. A `public.` in front is left out. "" when there is no match.
+ * The name that `group` of a match on `st.sql` stands for (the regex needs the `d` flag), as SQL can use it anywhere: the
+ * way the script wrote it, with `public.` in front when it has no schema. "" when there is no match.
  */
-export function nameAt(st: Statement, match: RegExpExecArray | null, group = 1): string {
+export function writtenAt(st: Statement, match: RegExpExecArray | null, group = 1): string {
   const span = match?.indices?.[group];
   if (!span) return "";
-  return st.source
-    .slice(span[0], span[1])
+  const name = st.source.slice(span[0], span[1]);
+  return name.replace(/"[^"]*"/g, "").includes(".") ? name : `public.${name}`;
+}
+
+/** A name as Postgres reads it: a quoted name exactly, any other in lower case. A `public.` in front is left out. */
+export function asPostgresReads(name: string): string {
+  return name
     .replace(/^(?:public|"public")\./i, "")
     .replace(/"((?:[^"]|"")*)"|[^"]+/g, (plain, quoted?: string) => quoted?.replace(/""/g, '"') ?? plain.toLowerCase());
 }
 
-const TABLE = new RegExp(
+/** The name that `writtenAt` finds, as Postgres reads it. */
+export function nameAt(st: Statement, match: RegExpExecArray | null, group = 1): string {
+  return asPostgresReads(writtenAt(st, match, group));
+}
+
+/** The table that a `CREATE TABLE` or `ALTER TABLE` names, and the first one that a `DROP TABLE` names. */
+export const TABLE = new RegExp(
   String.raw`\b(?:create(?:\s+unlogged)?|alter|drop)\s+table\s+(?:if\s+(?:not\s+)?exists\s+)?(?:only\s+)?${NAME}`,
   "id",
 );
 
-/** The table that a `CREATE TABLE`, `ALTER TABLE` or `DROP TABLE` names. */
 export function tableNameFrom(st: Statement): string {
   return nameAt(st, TABLE.exec(st.sql));
 }

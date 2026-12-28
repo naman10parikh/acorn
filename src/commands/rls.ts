@@ -10,7 +10,6 @@ import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { lintRls } from "../lint/rls.js";
 import { genRlsPolicy, type AuthMode } from "../gen/rls-policy.js";
-import { toResult, type Violation } from "../lint/types.js";
 import { renderLint, emitSql } from "../cli/render.js";
 
 export function rlsCommand(): Command {
@@ -29,20 +28,8 @@ export function rlsCommand(): Command {
         process.exitCode = 2;
         return;
       }
-      const all: Violation[] = [];
-      const sqls = files.map((f) => readFileSync(f, "utf8"));
-      sqls.forEach((sql, i) => {
-        for (const v of lintRls(sql).violations) {
-          // One migration may create a table and another turn RLS on: P1 holds only when no file enables it.
-          // A file that drops the table or turns RLS off undoes an earlier file, so only later files count then.
-          if (v.rule === "P1") {
-            const keeps = endsWithRls(sql, v.table, true);
-            if (sqls.some((other, j) => (j > i || keeps) && endsWithRls(other, v.table, false))) continue;
-          }
-          all.push(v);
-        }
-      });
-      const code = renderLint(toResult(all), { json: opts.json, label: `rls lint (${files.length} file${files.length === 1 ? "" : "s"})` });
+      // The files run in the order of their names, so a later one can turn RLS on or off, or drop or rename a table.
+      const code = renderLint(lintRls(files.map((f) => readFileSync(f, "utf8"))), { json: opts.json, label: `rls lint (${files.length} file${files.length === 1 ? "" : "s"})` });
       process.exitCode = code;
     });
 
@@ -76,14 +63,6 @@ export function rlsCommand(): Command {
     });
 
   return rls;
-}
-
-/** Is RLS on for `table` after this SQL, given whether it was on before? Asks the P1 rule, so both read the SQL alike. */
-function endsWithRls(sql: string, table: string, before: boolean): boolean {
-  const name = `public."${table.replace(/"/g, '""')}"`;
-  const create = `CREATE TABLE ${name} (id int);`; // again at the end: a table that this SQL dropped comes back without RLS
-  const start = before ? `${create}ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY;` : create;
-  return !lintRls(`${start}\n${sql}\n;${create}`).violations.some((v) => v.rule === "P1" && v.table === table);
 }
 
 /** Gather .sql files from a path that may be a single file or a directory. */

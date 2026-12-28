@@ -218,6 +218,51 @@ describe("lintRls — inputs that broke the rule in test/generated-inputs.test.t
   });
 });
 
+describe("lintRls — the table's name, and every way to make or drop a table", () => {
+  const p1 = (sql: string): string[] => lintRls(sql).violations.filter((v) => v.rule === "P1").map((v) => v.table);
+  const messages = (sql: string): string => lintRls(sql).violations.map((v) => v.message).join("\n");
+  const on = (table: string): string => `CREATE TABLE ${table} (id int); ALTER TABLE ${table} ENABLE ROW LEVEL SECURITY; `;
+
+  it("names a table outside public by its own schema, in every rule", () => {
+    const sql = `CREATE TABLE private.audit (id int, user_id uuid);
+      CREATE POLICY p ON private.audit FOR ALL USING (auth.uid() = user_id);
+      CREATE POLICY q ON private.audit USING (user_id = (select auth.uid()) OR id IN (SELECT id FROM private.staff));
+      CREATE POLICY r ON private.audit USING (true);`;
+    expect(new Set(rules(sql))).toEqual(new Set(["P1", "P2", "P3", "P4", "P5", "P7", "P9"]));
+    expect(messages(sql)).toContain("ALTER TABLE private.audit ENABLE ROW LEVEL SECURITY;");
+    expect(messages(sql)).not.toContain("public.private");
+    expect(messages(sql)).not.toContain("the anon key reads everything");
+  });
+
+  it("gives the fix for a quoted name with its quotes, so that Postgres can run it", () => {
+    expect(messages(`CREATE TABLE "User" (id int);`)).toContain(`'ALTER TABLE public."User" ENABLE ROW LEVEL SECURITY;'`);
+  });
+
+  it("flags a table that SELECT INTO makes, and no other use of INTO", () => {
+    expect(p1("SELECT * INTO public.report FROM tickets;")).toEqual(["report"]);
+    expect(p1(`WITH x AS (INSERT INTO log VALUES (1) RETURNING id) SELECT id INTO UNLOGGED TABLE "Copy" FROM x;`)).toEqual(["Copy"]);
+    expect(p1("SELECT * INTO TEMP scratch FROM tickets; SELECT * INTO LOCAL TEMPORARY TABLE s2 FROM tickets;")).toEqual([]);
+    expect(p1("WITH x AS (SELECT 1) INSERT INTO log SELECT * FROM x; MERGE INTO log USING x ON true WHEN MATCHED THEN DO NOTHING;")).toEqual([]);
+  });
+
+  it("reads the body of a DO block, on its own lines", () => {
+    const block = (body: string): string => `DO $$\nDECLARE n int;\nBEGIN\n  ${body}\nEND $$;`;
+    const made = lintRls(block("IF NOT EXISTS (SELECT 1 FROM pg_class WHERE relname = 'audit') THEN\n    CREATE TABLE audit (id int);\n  END IF;")).violations;
+    expect(made.map((v) => [v.rule, v.table, v.line])).toEqual([["P1", "audit", 5]]);
+    expect(p1(block(on("audit")))).toEqual([]);
+    expect(p1(`CREATE TABLE audit (id int); ${block("ALTER TABLE audit ENABLE ROW LEVEL SECURITY;")}`)).toEqual([]);
+    expect(p1("DO LANGUAGE plpgsql 'BEGIN CREATE TABLE \"it''s\" (id int); END';")).toEqual(["it's"]);
+    // In PL/pgSQL, SELECT INTO sets a variable. The body of a function runs only when someone calls it.
+    expect(p1(block("SELECT count(*) INTO n FROM tickets; SELECT 1 INTO n;"))).toEqual([]);
+    expect(p1("CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS $$ BEGIN CREATE TABLE ghost (id int); END $$;")).toEqual([]);
+  });
+
+  it("reads every name in DROP TABLE a, b", () => {
+    expect(p1(`CREATE TABLE a (id int); CREATE TABLE "B" (id int); DROP TABLE IF EXISTS a, public."B" CASCADE;`)).toEqual([]);
+    expect(p1(`${on("a")}${on("b")}DROP TABLE a, b; CREATE TABLE b (id int);`)).toEqual(["b"]);
+  });
+});
+
 describe("lintRls — the hardened fixture is clean", () => {
   it("finds ZERO error-severity violations on safe-rls.sql", () => {
     const result = lintRls(fixture("safe-rls.sql"));

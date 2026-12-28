@@ -62,6 +62,7 @@ Most verbs also have an MCP tool. CLI only: `migration apply`, `migration ledger
 **Limits today. Read these before you report a result:**
 
 - `rls test`, `vector recall` and `migration ledger-backfill` only print instructions. They check nothing, so never report one as a pass, whatever its exit code. `pnpm test` with a dev `DATABASE_URL` and `psql` installed runs a live RLS check, but only on its own `it_tickets` table. To prove another policy, add a test for it in `test/integration/rls.test.ts`.
+- The lints read a `DO` block as if each of its conditions holds. They do not read SQL that a block builds as text for `EXECUTE`. `migration safe` leaves a flagged `DO` block as it is and says so.
 - `acorn schema` does not print its SQL. Add `--apply` to write it to `migrations/0001_acorn_schema.sql` in the current folder. With no ready database it still writes the file, then exits 2.
 - `acorn schema` compares the tenant column with a JWT claim named after the first entity, for example `app_metadata.org_id` for orgs. The claim must hold the tenant's uuid and your server must set it; without it a signed-in user sees no rows. Never read it from `user_metadata`, which a user can edit. When the first entity is `users`, the policy uses `auth.uid()`.
 - `acorn rls gen` always compares the tenant column with `auth.uid()`, the signed-in user's id. That is right only when the column holds a user id. For a column such as `org_id`, replace the condition with a membership check (through a `SECURITY DEFINER` helper) or an org id claim before you use it. The `anon` check cannot catch this mistake, because a policy that locks everyone out also shows `anon` nothing.
@@ -139,7 +140,7 @@ acorn schema "a multi-tenant helpdesk: orgs have members; members file tickets; 
   --provider supabase --apply --verify-rls
 ```
 
-→ migrations applied on a fresh DB + one table (default `public.tickets`, change it with `--rls-table`) read as `anon`, which must see no rows or be denied. The command does not test isolation between two signed-in tenants; `test/integration/rls.test.ts` does that on its own table. Always test as an un-privileged role,
+→ migrations applied on a fresh DB + one table (default `public.tickets`, change it with `--rls-table`) read as `anon`, which must be denied, or see no rows while RLS is on. An empty table with RLS off, or with a policy `USING (true)` for `anon`, fails. The command does not test isolation between two signed-in tenants; `test/integration/rls.test.ts` does that on its own table. Always test as an un-privileged role,
 never the SQL Editor. Green in CI via `.github/workflows/acceptance.yml`. This is the operational definition of
 "world's best database employee."
 

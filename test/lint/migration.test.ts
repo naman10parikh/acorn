@@ -116,6 +116,32 @@ describe("lintMigration — P14: a lock-taking migration with no SET lock_timeou
   it("does NOT flag P14 when SET lock_timeout is present", () => {
     expect(rules(fixture("safe-migration.sql"))).not.toContain("P14");
   });
+
+  it("counts SET LOCAL and SET SESSION for as long as Postgres keeps them", () => {
+    const ddl = "ALTER TABLE public.users DROP COLUMN legacy_flag;";
+    const on = "SET LOCAL lock_timeout = '3s';";
+    for (const script of [
+      `BEGIN; ${on} ${ddl} COMMIT;`,
+      `start transaction; set local lock_timeout to '500ms'; ${ddl} END;`,
+      `SET SESSION lock_timeout = '3s'; ${ddl}`,
+      `SET lock_timeout = '3s'; BEGIN; SET LOCAL lock_timeout = 0; COMMIT; ${ddl}`,
+      `BEGIN; ${on} SAVEPOINT a; ROLLBACK TO SAVEPOINT a; ${ddl} COMMIT;`,
+      `DO $$ BEGIN ${on} ${ddl} END $$;`,
+    ]) {
+      expect(rules(script), script).toEqual(["P13"]);
+      expect(rules(safeMigration(script).sql), script).toEqual(["P13"]);
+    }
+    for (const script of [
+      `${on} ${ddl}`, // outside a transaction, SET LOCAL does nothing
+      `BEGIN; ${on} COMMIT; ${ddl}`,
+      `BEGIN; SET LOCAL lock_timeout = 0; ${ddl} COMMIT;`,
+      `SET lock_timeout = '3s'; RESET lock_timeout; ${ddl}`,
+      `DO $$ BEGIN ${on} END $$; ${ddl}`,
+    ]) {
+      expect(rules(script), script).toEqual(["P13", "P14"]);
+      expect(rules(safeMigration(script).sql), script).toEqual(["P13"]);
+    }
+  });
 });
 
 describe("lintMigration and safeMigration — inputs that broke the rule in test/generated-inputs.test.ts", () => {
@@ -152,6 +178,33 @@ describe("lintMigration and safeMigration — inputs that broke the rule in test
   it("keeps the names in a rewrite when they need quotes or are in another alphabet", () => {
     expect(safeMigration("ALTER TABLE заказы ADD CONSTRAINT c CHECK (a > 0);").sql).toContain("ALTER TABLE заказы VALIDATE CONSTRAINT c;");
     expect(safeMigration(`ALTER TABLE users RENAME COLUMN "Full Name" TO full_name;`).sql).toContain(`UPDATE users SET full_name = "Full Name";`);
+  });
+});
+
+describe("lintMigration and safeMigration — a DO block, which Postgres runs like any other statement", () => {
+  const body = (sql: string): string => `DO $$ BEGIN\n ${sql}\nEXCEPTION\n WHEN duplicate_object THEN null;\nEND $$;`;
+  const foreignKey = `ALTER TABLE "posts" ADD CONSTRAINT "posts_user_fk" FOREIGN KEY ("user_id") REFERENCES "users"("id");`;
+
+  it("flags a bare foreign key in one, on its own line", () => {
+    const { violations, failed } = lintMigration(body(foreignKey));
+    expect(failed).toBe(true);
+    expect(violations.map((v) => [v.rule, v.line])).toEqual([["P10", 2], ["P14", 2]]);
+    expect(rules(body(`SET LOCAL lock_timeout = '3s';\n ${foreignKey.replace(";", " NOT VALID;")}`))).toEqual([]);
+  });
+
+  it("migration safe leaves the block as it is, turns the timeout on, and says that the statement is still in it", () => {
+    const { sql, notes } = safeMigration(`SET lock_timeout = 0;\n${body(foreignKey)}`);
+    expect(sql).toContain(body(foreignKey));
+    expect(sql).toMatch(/SET lock_timeout = '3s';.*\n-- acorn: NOT rewritten, because it is in a DO block \(P10\)/);
+    expect(notes.join("\n")).toMatch(/still holds what the lint flags \(P10\)/);
+    expect(rules(sql)).toEqual(["P10"]);
+    expect(safeMigration(body("CREATE TYPE mood AS ENUM ('ok');")).sql).not.toContain("NOT rewritten");
+  });
+
+  it("does not take a timeout that is set for a role as one for this script", () => {
+    const ddl = "ALTER TABLE public.users DROP COLUMN legacy_flag;";
+    expect(rules(`ALTER ROLE app SET lock_timeout = '3s';\n${ddl}`)).toEqual(["P13", "P14"]);
+    expect(rules(`\\set ON_ERROR_STOP on\nSET lock_timeout = '3s';\n${ddl}`)).toEqual(["P13"]);
   });
 });
 

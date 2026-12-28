@@ -12,36 +12,74 @@
 // PLAN §4: `acorn rls lint` flags "every public.* table without RLS; unwrapped auth.uid(); missing
 // WITH CHECK; recursive-policy risk; missing predicate index (P1-P9)". exit non-zero on violation.
 
-import { NAME, nameAt, splitStatements, tableNameFrom, type Statement } from "./sql-util.js";
+import { NAME, TABLE, asPostgresReads, executedStatements, lineAt, nameAt, writtenAt, type Statement } from "./sql-util.js";
 import { toResult, type LintResult, type Violation } from "./types.js";
 
 interface Mut {
   push(v: Violation): void;
 }
 
-/** Lint a SQL script for the 9 RLS pitfalls. */
-export function lintRls(sql: string): LintResult {
-  const statements = splitStatements(sql);
+/** Every table there is, by name: how SQL can write it and the line that left it without RLS, or null when RLS is on. */
+type Tables = Map<string, { readonly name: string; readonly line: number } | null>;
+
+/** Lint a SQL script for the 9 RLS pitfalls, or several that run one after the other, such as a folder of migrations. */
+export function lintRls(scripts: string | readonly string[]): LintResult {
+  const tables: Tables = new Map();
+  const found = [scripts].flat().flatMap((sql) => lintScript(sql, tables));
+  // P1 — every table the scripts leave behind must have RLS enabled.
+  const open = [...tables].flatMap(([table, left]) => (left ? [withoutRls(table, left)] : []));
+  return toResult([...open, ...found]);
+}
+
+function withoutRls(table: string, { name, line }: { readonly name: string; readonly line: number }): Violation {
+  const why = /^(?:public|"public")\./i.test(name)
+    ? "migration-created tables are NOT covered by Supabase's secure-by-default; the anon key reads everything (CVE-2025-48757, 170 apps)."
+    : "the anon key can read a table outside public as soon as the API exposes its schema.";
+  return {
+    rule: "P1",
+    table,
+    line,
+    severity: "error",
+    message: `RLS not enabled on ${name}. Add 'ALTER TABLE ${name} ENABLE ROW LEVEL SECURITY;' — ${why}`,
+  };
+}
+
+/** Follow one script's tables in `schema`, and return what its policies break (P2-P9). */
+function lintScript(sql: string, schema: Tables): Violation[] {
+  const statements = executedStatements(sql);
   const violations: Violation[] = [];
   const sink: Mut = { push: (v) => violations.push(v) };
 
   // ---- pass 1: catalog the schema ----
-  const withoutRls = new Map<string, Statement | null>(); // table → the statement that left it without RLS, null when RLS is on
+  // The part of a goose or dbmate file that undoes it does not run with the rest: a DROP TABLE there drops nothing.
+  const parts = [...sql.matchAll(PART)].map((m) => ({ line: lineAt(sql, m.index), down: /down/i.test(m[0]) }));
+  const undone: Tables = new Map(); // the tables that a down part brings back
   const policiesByTable = new Map<string, Statement[]>();
   const indexedColsByTable = new Map<string, Set<string>>();
 
   for (const st of statements) {
     const s = st.sql;
-    if (/\bcreate\s+(?:unlogged\s+)?table\b/i.test(s)) {
-      const t = tableNameFrom(st);
-      if (t && !withoutRls.has(t)) withoutRls.set(t, st); // IF NOT EXISTS leaves a table that is there as it was
+    const tables = parts.filter((part) => part.line < st.line).at(-1)?.down ? undone : schema;
+    const into = st.inDo ? null : SELECT_INTO.exec(s); // in PL/pgSQL, SELECT INTO sets a variable
+    if (into || /\bcreate\s+(?:unlogged\s+)?table\b/i.test(s)) {
+      const name = writtenAt(st, into ?? TABLE.exec(s));
+      const t = asPostgresReads(name);
+      if (t && !tables.has(t)) tables.set(t, { name, line: st.line }); // IF NOT EXISTS leaves a table that is there as it was
     } else if (/\balter\s+table\b/i.test(s) && /\b(?:enable|disable)\s+row\s+level\s+security\b/i.test(s)) {
-      const t = tableNameFrom(st);
-      if (t) withoutRls.set(t, /\bdisable\s+row\b/i.test(s) ? st : null);
+      const name = writtenAt(st, TABLE.exec(s));
+      const t = asPostgresReads(name);
+      if (t && (tables === schema || undone.has(t))) tables.set(t, /\bdisable\s+row\b/i.test(s) ? { name, line: st.line } : null);
+    } else if (/\balter\s+table\b/i.test(s) && MOVED.test(s)) {
+      // A table keeps its RLS, on or off, under its new name, and another table can take the old one.
+      const from = writtenAt(st, TABLE.exec(s));
+      const left = tables.get(asPostgresReads(from));
+      const name = movedTo(st, from);
+      tables.delete(asPostgresReads(from));
+      if (left !== undefined) tables.set(asPostgresReads(name), left && { name, line: left.line });
     } else if (/\bdrop\s+table\b/i.test(s)) {
-      withoutRls.delete(tableNameFrom(st));
+      for (const m of s.matchAll(DROPPED)) tables.delete(nameAt(st, m));
     } else if (/\bcreate\s+policy\b/i.test(s)) {
-      const t = nameAt(st, ON.exec(s));
+      const t = nameAt(st, POLICY_ON.exec(s));
       if (t) {
         const arr = policiesByTable.get(t) ?? [];
         arr.push(st);
@@ -58,21 +96,10 @@ export function lintRls(sql: string): LintResult {
   }
 
   // ---- pass 2: the rules ----
-  // P1 — every public table the script leaves behind must have RLS enabled.
-  for (const [table, st] of withoutRls) {
-    if (st) {
-      sink.push({
-        rule: "P1",
-        table,
-        line: st.line,
-        severity: "error",
-        message: `RLS not enabled on public.${table}. Add 'ALTER TABLE public.${table} ENABLE ROW LEVEL SECURITY;' — migration-created tables are NOT covered by Supabase's secure-by-default; the anon key reads everything (CVE-2025-48757, 170 apps).`,
-      });
-    }
-  }
-
+  for (const [table, left] of undone) if (left) sink.push(withoutRls(table, left));
   // Per-policy rules (P2 wrapping, P3 WITH CHECK, P4 recursion, P7 Clerk cast, P9 using(true)).
   for (const [table, policies] of policiesByTable) {
+    const name = writtenAt(policies[0], POLICY_ON.exec(policies[0].sql));
     for (const st of policies) {
       const s = st.sql;
 
@@ -83,7 +110,7 @@ export function lintRls(sql: string): LintResult {
           table,
           line: st.line,
           severity: "error",
-          message: `Unwrapped auth function in the policy on public.${table}. Wrap as '(select auth.uid())' so the planner caches it once as an initPlan — bare auth.uid() re-evaluates per row (a 5ms policy becomes 5s on 100K rows).`,
+          message: `Unwrapped auth function in the policy on ${name}. Wrap as '(select auth.uid())' so the planner caches it once as an initPlan — bare auth.uid() re-evaluates per row (a 5ms policy becomes 5s on 100K rows).`,
         });
       }
 
@@ -96,7 +123,7 @@ export function lintRls(sql: string): LintResult {
           table,
           line: st.line,
           severity: "error",
-          message: `Policy on public.${table} uses 'using (true)' with no role gate — that is effectively RLS-off for everyone including anon (energy's 001_user_memories.sql footgun). Gate on service_role AND add a per-tenant '(select auth.uid())::text = user_id' policy.`,
+          message: `Policy on ${name} uses 'using (true)' with no role gate — that is effectively RLS-off for everyone including anon (energy's 001_user_memories.sql footgun). Gate on service_role AND add a per-tenant '(select auth.uid())::text = user_id' policy.`,
         });
       }
 
@@ -107,7 +134,7 @@ export function lintRls(sql: string): LintResult {
           table,
           line: st.line,
           severity: "warning",
-          message: `Policy on public.${table} compares auth.uid() (uuid) to a text id without a '::text' cast — Clerk ids are non-uuid text, so the type mismatch silently denies every row. Use '(select auth.uid())::text = user_id'.`,
+          message: `Policy on ${name} compares auth.uid() (uuid) to a text id without a '::text' cast — Clerk ids are non-uuid text, so the type mismatch silently denies every row. Use '(select auth.uid())::text = user_id'.`,
         });
       }
 
@@ -118,7 +145,7 @@ export function lintRls(sql: string): LintResult {
           table,
           line: st.line,
           severity: "warning",
-          message: `Policy on public.${table} queries another table in its body — if that table's own policy references back, Postgres raises 'infinite recursion detected in policy' at runtime (a user-facing 500, never caught at migrate time). Move the lookup into a SECURITY DEFINER helper in a private schema.`,
+          message: `Policy on ${name} queries another table in its body — if that table's own policy references back, Postgres raises 'infinite recursion detected in policy' at runtime (a user-facing 500, never caught at migrate time). Move the lookup into a SECURITY DEFINER helper in a private schema.`,
         });
       }
     }
@@ -133,7 +160,7 @@ export function lintRls(sql: string): LintResult {
         table,
         line: first.line,
         severity: "error",
-        message: `Write policy on public.${table} has no WITH CHECK clause — USING filters reads, WITH CHECK validates writes. Without it a user can INSERT/UPDATE a row under another tenant's id. Add WITH CHECK and test INSERT/UPDATE/DELETE as 'authenticated'.`,
+        message: `Write policy on ${name} has no WITH CHECK clause — USING filters reads, WITH CHECK validates writes. Without it a user can INSERT/UPDATE a row under another tenant's id. Add WITH CHECK and test INSERT/UPDATE/DELETE as 'authenticated'.`,
       });
     }
 
@@ -147,20 +174,41 @@ export function lintRls(sql: string): LintResult {
           table,
           line: (policiesByTable.get(table)?.[0] ?? statements[0]).line,
           severity: "warning",
-          message: `RLS predicate column public.${table}.${col} is not indexed — a policy filtering on it falls back to a seq scan (>100x slower on large tables). Add an index on ${col} (tenant_id first in any composite index).`,
+          message: `RLS predicate column ${name}.${col} is not indexed — a policy filtering on it falls back to a seq scan (>100x slower on large tables). Add an index on ${col} (tenant_id first in any composite index).`,
         });
       }
     }
   }
 
-  return toResult(violations);
+  return violations;
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
+/** the table that `SELECT ... INTO <table>` makes. INSERT and MERGE write to one that is there; a TEMP one is not kept. */
+const SELECT_INTO = new RegExp(
+  String.raw`^[\s(]*(?:select|with)\b[\s\S]*?(?<!\b(?:insert|merge)\s+)\binto\s+(?!(?:(?:local|global)\s+)?temp(?:orary)?\s)(?:unlogged\s+)?(?:table\s+)?${NAME}`,
+  "id",
+);
+/** each table that a `DROP TABLE a, b` names. */
+const DROPPED = new RegExp(String.raw`(?:\bdrop\s+table\s+(?:if\s+exists\s+)?|(?<=\bdrop\s+table\b[\s\S]*),\s*)${NAME}`, "gid");
+/** the new name of a table, or its new schema. */
+const MOVED = new RegExp(String.raw`\b(?:rename\s+to|(set\s+schema))\s+${NAME}`, "id");
+/** where the up part or the down part of a goose, sql-migrate, dbmate or node-pg-migrate file starts. */
+const PART = /^[ \t]*--\s*(?:\+\w+\s+(?:up|down)|migrate:(?:up|down)|(?:up|down)\s+migration)\b/gim;
 /** the table a `CREATE POLICY ... ON <table>` targets, and the one a `CREATE INDEX` does, with its columns. */
 const ON = new RegExp(String.raw`\bon\s+(?:only\s+)?${NAME}`, "id");
+const POLICY_ON = new RegExp(String.raw`\bcreate\s+policy\b[\s\S]*?${ON.source}`, "id");
 const ON_COLUMNS = new RegExp(String.raw`${ON.source}\s*(?:using\s+\w+\s*)?\(([^)]*)\)`, "id");
+
+/** the name that a table has after `ALTER TABLE <from> RENAME TO` or `SET SCHEMA`, as SQL can write it. */
+function movedTo(st: Statement, from: string): string {
+  const m = MOVED.exec(st.sql);
+  const [start, end] = m?.indices?.[2] ?? [0, 0];
+  const word = st.source.slice(start, end);
+  const dot = from.replace(/"[^"]*"/g, (quoted) => "x".repeat(quoted.length)).lastIndexOf(".");
+  return m?.[1] ? `${word}.${from.slice(dot + 1)}` : `${from.slice(0, dot)}.${word}`;
+}
 
 /** detect a bare auth.uid()/auth.jwt()/auth.role() or current_setting() NOT wrapped in a subselect. */
 function hasUnwrappedAuth(sql: string): boolean {

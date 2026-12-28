@@ -10,7 +10,7 @@
 // (P15 staging-scale mismatch is a process rule, not statically detectable from one .sql — surfaced in
 //  the skill, not the lint.) `acorn migration lint` flags these; exit non-zero on an error-severity hit.
 
-import { NAME, nameAt, splitStatements, tableNameFrom, type Statement } from "./sql-util.js";
+import { NAME, executedStatements, nameAt, tableNameFrom, type Statement } from "./sql-util.js";
 import { toResult, type LintResult, type Violation } from "./types.js";
 
 // The locking changes in every spelling Postgres accepts: the word COLUMN and the constraint name are optional, and a name
@@ -24,21 +24,44 @@ export const CREATE_INDEX = /\bcreate\s+(?:unique\s+)?index\b(?!\s+concurrently\
 const NOT_NULL_CHECK = new RegExp(String.raw`\badd\s+constraint\s+${NAME}\s+check\s*\(\s*${NAME}\s+is\s+not\s+null\s*\)`, "gid");
 const VALIDATE = new RegExp(String.raw`\bvalidate\s+constraint\s+${NAME}`, "gid");
 
-/** Does this statement turn the lock timeout on (true) or off (false: 0, or the default, which is 0)? null: neither. */
-export function setsLockTimeout(st: Statement): boolean | null {
-  if (!/\bset\s+lock_timeout\b/i.test(st.sql)) return null;
-  // Read the value from the raw text, because a quoted value is blanked in `sql`.
-  return !/\block_timeout\s*(?:=|to)\s*(?:'?\s*0+\s*(?:[a-z]+\s*)?'?|default)\s*;?$/i.test(st.raw);
+/**
+ * SET, SET SESSION and SET LOCAL (group 1) of lock_timeout, and RESET (group 2), which gives it back its default. Only at
+ * the start (psql's own lines, such as \set, can stand before it): `ALTER ROLE ... SET` does not change this session.
+ */
+export const SETS_LOCK_TIMEOUT = /^(?:\\.*\n\s*)*(?:set\s+(?:session\s+|(local)\s+)?lock_timeout|(reset)\s+(?:lock_timeout|all))\b/i;
+
+/**
+ * Follows lock_timeout through a script: call it on each statement in order, and it says whether a timeout is on after it.
+ * As in Postgres, SET LOCAL does nothing outside a transaction and ends with it. A DO block always runs inside one.
+ */
+export function followLockTimeout(): (st: Statement) => boolean {
+  let session = false;
+  let local: boolean | null = null; // what SET LOCAL says, null when nothing overrides the session
+  let inTransaction = false;
+  return (st) => {
+    if (!st.inDo) {
+      if (/^(?:begin|start\s+transaction)\b/i.test(st.sql)) inTransaction = true;
+      if (/^(?:commit|end|abort|rollback)\b(?![\s\S]*\bto\b)/i.test(st.sql)) inTransaction = false;
+      if (!inTransaction) local = null;
+    }
+    const set = SETS_LOCK_TIMEOUT.exec(st.sql);
+    if (!set) return local ?? session;
+    // 0 is off, and so is the default. Read the value from the raw text, because a quoted value is blanked in `sql`.
+    const on = !set[2] && !/\block_timeout\s*(?:=|to)\s*(?:'?\s*0+\s*(?:[a-z]+\s*)?'?|default)\s*;?$/i.test(st.raw);
+    if (!set[1]) [session, local] = [on, null];
+    else if (inTransaction || st.inDo) local = on;
+    return local ?? session;
+  };
 }
 
 /** The Postgres lock class a flagged op takes (carried in the message + the MCP `lock_class`). */
 export type LockClass = "AccessExclusive" | "ShareUpdateExclusive" | "none";
 
 export function lintMigration(sql: string): LintResult {
-  const statements = splitStatements(sql);
+  const statements = executedStatements(sql);
   const violations: Violation[] = [];
 
-  let lockTimeoutOn = false;
+  const timeoutAfter = followLockTimeout();
   let sawHotDdl = false; // this statement takes a lock
   let unguardedDdl = false; // some statement took a lock with no lock_timeout in force
   const checks = new Map<string, string>(); // table and constraint → the column that its CHECK (... IS NOT NULL) covers
@@ -48,7 +71,7 @@ export function lintMigration(sql: string): LintResult {
     const s = st.sql;
     sawHotDdl = false;
 
-    lockTimeoutOn = setsLockTimeout(st) ?? lockTimeoutOn;
+    const lockTimeoutOn = timeoutAfter(st);
 
     // P10 — bare ADD CONSTRAINT CHECK / ADD FK validated immediately.
     // NOT VALID covers only its own ADD action, so drop just those actions and test what is left.
@@ -112,7 +135,7 @@ export function lintMigration(sql: string): LintResult {
   // P14 — if any hot DDL runs with no lock_timeout in force, flag it once.
   if (unguardedDdl) {
     violations.push(mk("P14", statements[0]?.line ?? 1, "error", "none",
-      `This migration runs lock-taking DDL with no 'SET lock_timeout' in force (never set, set too late, or set to 0, which turns it off). A waiting AccessExclusive lock freezes every query behind it. Add 'SET lock_timeout = '3s';' at the top — better to fail and retry than queue behind a long query and cascade into an outage.`));
+      `This migration runs lock-taking DDL with no 'SET lock_timeout' in force (never set, set too late, set to 0, which turns it off, or SET LOCAL outside BEGIN ... COMMIT, which does nothing). A waiting AccessExclusive lock freezes every query behind it. Add 'SET lock_timeout = '3s';' at the top — better to fail and retry than queue behind a long query and cascade into an outage.`));
   }
 
   return toResult(violations);

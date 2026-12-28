@@ -21,9 +21,22 @@ import { applySql, runRlsAsRole, type SqlRunResult } from "../sandbox/provision.
 const PROBE_TABLE = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)?$/;
 
 /**
- * The --verify-rls verdict on an anon `SELECT count(*)` of `table` (CVE-2025-48757 defense). Exit 0 when anon
- * is denied the table (no GRANT, the stronger guarantee) or reads 0 rows. Exit 1 when anon reads any row.
- * Exit 2 when the probe could not run (e.g. no such table), because then nothing was verified.
+ * What --verify-rls asks as anon: how many rows it sees in `table`, whether RLS applies to it there, and how many
+ * policies open the table to it with USING (true). On an empty table, as on every fresh database, the count alone
+ * is 0 with and without RLS.
+ */
+export function anonProbeSql(table: string): string {
+  return (
+    `SELECT count(*) AS n, row_security_active('${table}') AS rls, (SELECT count(*) FROM pg_policy ` +
+    `WHERE polrelid = '${table}'::regclass AND polpermissive AND polcmd IN ('r', '*') AND pg_get_expr(polqual, polrelid) = 'true' ` +
+    `AND (polroles = '{0}' OR 'anon'::regrole::oid = ANY (polroles))) AS open FROM ${table}`
+  );
+}
+
+/**
+ * The --verify-rls verdict on the answer to `anonProbeSql` (CVE-2025-48757 defense). Exit 0 when anon is denied the
+ * table (no GRANT, the stronger guarantee), or reads 0 rows while RLS is on. Exit 1 when anon reads any row, or would
+ * read the next one. Exit 2 when the probe could not run (e.g. no such table), because then nothing was verified.
  */
 export function anonProbeVerdict(table: string, anon: SqlRunResult): { exitCode: 0 | 1 | 2; line: string } {
   if (!anon.ok) {
@@ -33,14 +46,18 @@ export function anonProbeVerdict(table: string, anon: SqlRunResult): { exitCode:
     const reason = anon.stderr.trim().split("\n")[0] || `psql exit ${anon.code}`;
     return { exitCode: 2, line: `RLS not verified on ${table}: the anon probe failed: ${reason}` };
   }
-  const rows = /^[ \t]*(\d+)[ \t]*$/m.exec(anon.stdout)?.[1];
-  if (rows === "0") {
-    return { exitCode: 0, line: `RLS verified on ${table}: anon SELECT returns 0 rows, probed as anon, not the SQL Editor.` };
-  }
+  const [, rows, rls, open] = /^[ \t]*(\d+)[ \t]*\|[ \t]*([tf])[ \t]*\|[ \t]*(\d+)[ \t]*$/m.exec(anon.stdout) ?? [];
   if (rows === undefined) {
-    return { exitCode: 2, line: `RLS not verified on ${table}: could not read a row count from the anon probe.` };
+    return { exitCode: 2, line: `RLS not verified on ${table}: could not read the answer to the anon probe.` };
   }
-  return { exitCode: 1, line: `RLS FAILED on ${table}: anon can read ${rows} row(s). Fix its policies or GRANTs.` };
+  if (rows !== "0") {
+    return { exitCode: 1, line: `RLS FAILED on ${table}: anon can read ${rows} row(s). Fix its policies or GRANTs.` };
+  }
+  if (rls !== "t" || open !== "0") {
+    const why = rls === "t" ? "a policy with USING (true) lets anon in" : "RLS is off";
+    return { exitCode: 1, line: `RLS FAILED on ${table}: ${why}. anon sees no rows only because the table is empty, and will read every row you add.` };
+  }
+  return { exitCode: 0, line: `RLS verified on ${table}: RLS is on and anon SELECT returns 0 rows, probed as anon, not the SQL Editor.` };
 }
 
 /**
@@ -69,7 +86,7 @@ export function schemaCommand(): Command {
     .argument("<brief>", "a one-line domain brief, e.g. 'a multi-tenant helpdesk: orgs have members; members file tickets'")
     .option("--provider <p>", "supabase | neon | postgres", "supabase")
     .option("--apply", "apply the generated migrations to a fresh ephemeral DB")
-    .option("--verify-rls", "after applying, read a table as anon; exit 1 if anon sees rows")
+    .option("--verify-rls", "after applying, read a table as anon; exit 1 if anon sees rows, or would see the next one")
     .option("--rls-table <table>", "the table --verify-rls reads as anon", "public.tickets")
     .option("--dry-run", "print the ordered routing plan without applying")
     .description("THE acceptance command: brief → tenancy + migrations + RLS + typed schema, applied to a fresh ephemeral DB, RLS verified by tests")
@@ -158,11 +175,12 @@ export function schemaCommand(): Command {
             }
           }
           // --verify-rls: read --rls-table as anon, on a fresh apply and on an idempotent re-run alike. A
-          // denied read or 0 rows passes; rows seen fails the run (exit 1); a probe that cannot run exits 2.
+          // denied read, or 0 rows with RLS on, passes; a row that anon sees or would see fails the run (exit 1);
+          // a probe that cannot run exits 2.
           if (opts.verifyRls && applyExit === 0) {
             const verdict = anonProbeVerdict(
               opts.rlsTable,
-              runRlsAsRole(dbUrl, "anon", `SELECT count(*) AS n FROM ${opts.rlsTable}`),
+              runRlsAsRole(dbUrl, "anon", anonProbeSql(opts.rlsTable)),
             );
             const paint = verdict.exitCode === 0 ? chalk.green : verdict.exitCode === 1 ? chalk.red : chalk.yellow;
             process.stdout.write(paint(`  ${verdict.exitCode === 0 ? "✓" : verdict.exitCode === 1 ? "✗" : "!"} ${verdict.line}\n`));
@@ -181,7 +199,7 @@ export function schemaCommand(): Command {
       }
 
       // Honest exit: a real apply → 0; --apply with no branch DB → 2 (deferred, not a clean apply); a failed
-      // self-check → 1; --verify-rls with anon reading rows → 1, or with a probe that could not run → 2.
+      // self-check → 1; --verify-rls with a table that is open to anon → 1, or with a probe that could not run → 2.
       // The dry-run/design-only path succeeds when the deterministic self-check passed.
       if (applyExit !== null) process.exitCode = applyExit;
       else if (opts.apply && !result.applied) process.exitCode = 2;

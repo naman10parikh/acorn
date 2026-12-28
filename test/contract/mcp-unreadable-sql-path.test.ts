@@ -2,6 +2,8 @@
 // lint. The path text used to be linted as if it were SQL, which always passed.
 
 import { describe, it, expect } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { TOOL_BY_NAME } from "../../src/mcp/tools.js";
 
 const call = (name: string, sql: string): unknown => TOOL_BY_NAME.get(name)!.handler({ sql });
@@ -18,6 +20,10 @@ const UNREADABLE = [
   "/Users/ann/My Project/migrations",
   "C:\\Users\\Ann Lee\\migrations",
   "/Users/josé/app/migrations", // another alphabet
+  "My Project/migrations", // a space, and nothing in front that only a path has
+  "Ann's Project (old)/migrations",
+  "db migrations",
+  "Create App/supabase/migrations", // begins with a word that can begin a statement
 ];
 
 describe("MCP sql argument: a path that cannot be read", () => {
@@ -34,9 +40,28 @@ describe("MCP sql argument: a path that cannot be read", () => {
     expect(failed("acorn_rls_lint", "test/fixtures")).toBe(true);
   });
 
+  it("reads each file of a folder to its end, also when its last statement has no semicolon", () => {
+    const dir = mkdtempSync(join("test", "fixtures", "my folder "));
+    try {
+      writeFileSync(join(dir, "1.sql"), "CREATE TABLE a (id int)");
+      writeFileSync(join(dir, "2.sql"), "CREATE TABLE b (id int)");
+      const { violations } = call("acorn_rls_lint", relative(".", dir)) as { violations: { table: string }[] };
+      expect(violations.map((v) => v.table)).toEqual(["a", "b"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("still lints inline SQL", () => {
     expect(failed("acorn_rls_lint", "create table public.t (id uuid);")).toBe(true);
     expect(failed("acorn_rls_lint", "select 1")).toBe(false);
     expect(failed("acorn_migration_lint", "BEGIN;")).toBe(false);
+    expect(failed("acorn_rls_lint", "CREATE TABLE t (path text DEFAULT 'a/b')")).toBe(true);
+    expect(failed("acorn_migration_lint", "ALTER TABLE users ALTER COLUMN email SET NOT NULL")).toBe(true);
+    expect(failed("acorn_migration_lint", "ALTER TABLE users ALTER COLUMN email SET NOT NULL -- see docs/users")).toBe(true);
+    expect(failed("acorn_rls_lint", "select paid/total from orders")).toBe(false);
+    expect(failed("acorn_rls_lint", "-- a/b\ncreate table public.t (id uuid);")).toBe(true);
+    expect(failed("acorn_rls_lint", "/* see docs/rls */ create table public.t (id uuid);")).toBe(true);
+    expect(failed("acorn_rls_lint", "\\set ON_ERROR_STOP on\ncreate table public.t (id uuid);")).toBe(true);
   });
 });

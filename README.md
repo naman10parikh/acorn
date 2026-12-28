@@ -128,7 +128,7 @@ acorn schema "a multi-tenant helpdesk: orgs have members; members file tickets; 
   --provider supabase --apply --verify-rls
 ```
 
-It applies the migrations to a fresh database and checks that `anon` can read no rows from one table. Separate integration tests check signed-in tenant isolation as `authenticated`. It
+It applies the migrations to a fresh database and checks one table as `anon`: it must be denied, or see no rows while RLS is on. Separate integration tests check signed-in tenant isolation as `authenticated`. It
 never verifies in the Supabase SQL Editor, which runs as `postgres` and bypasses RLS. That mistake let the anon key
 read data in 170 apps (CVE-2025-48757). CI runs the test on every push against a pinned `supabase/postgres`
 container ([`acceptance.yml`](.github/workflows/acceptance.yml)), along with the golden tasks.

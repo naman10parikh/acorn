@@ -52,6 +52,22 @@ describe("MCP sql argument: a path that cannot be read", () => {
     }
   });
 
+  it("reads a folder as the command does: 2 before 10, and a file that undoes another one drops nothing", () => {
+    const dir = mkdtempSync(join("test", "fixtures", "undo-"));
+    const open = (files: Record<string, string>): string[] => {
+      for (const [name, sql] of Object.entries(files)) writeFileSync(join(dir, name), sql);
+      const { violations } = call("acorn_rls_lint", relative(".", dir)) as { violations: { table: string }[] };
+      for (const name of Object.keys(files)) rmSync(join(dir, name));
+      return violations.map((v) => v.table);
+    };
+    try {
+      expect(open({ "001_t.sql": "CREATE TABLE t (id int);", "001_t_down.sql": "DROP TABLE t;" })).toEqual(["t"]);
+      expect(open({ "2_t.sql": "DROP TABLE IF EXISTS t;", "10_t.sql": "CREATE TABLE t (id int);" })).toEqual(["t"]);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("still lints inline SQL", () => {
     expect(failed("acorn_rls_lint", "create table public.t (id uuid);")).toBe(true);
     expect(failed("acorn_rls_lint", "select 1")).toBe(false);

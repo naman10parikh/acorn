@@ -16,6 +16,27 @@ import { safeMigration } from "../../src/transform/safe-migration.js";
 const fixture = (name: string): string => readFileSync(join("test/fixtures", name), "utf8");
 const rules = (sql: string): string[] => lintMigration(sql).violations.map((v) => v.rule);
 
+describe("lintMigration — P12: a constraint that builds an index under AccessExclusive", () => {
+  const on = "SET lock_timeout = '3s';\n";
+  it.each([
+    "ALTER TABLE users ADD CONSTRAINT users_email UNIQUE (email);", "ALTER TABLE users ADD UNIQUE (email);", 'ALTER TABLE "users" ADD PRIMARY KEY (id);',
+    "ALTER TABLE rooms ADD CONSTRAINT no_overlap EXCLUDE USING gist (room WITH =, during WITH &&);",
+    "ALTER TABLE users ADD COLUMN x int, ADD CONSTRAINT u UNIQUE (x) USING INDEX TABLESPACE fast;",
+    "DO $$ BEGIN ALTER TABLE users ADD CONSTRAINT u UNIQUE (email); END $$;",
+  ])("flags %s", (sql) => {
+    expect(rules(on + sql)).toEqual(["P12"]);
+    expect(safeMigration(on + sql).notes.join()).toMatch(/P12/);
+  });
+
+  it.each([
+    "ALTER TABLE users ADD CONSTRAINT users_email UNIQUE USING INDEX users_email_idx;", "ALTER TABLE users ADD CONSTRAINT users_pkey PRIMARY KEY USING INDEX users_pkey_idx;",
+    "CREATE TABLE users (id int);\nALTER TABLE ONLY users ADD CONSTRAINT users_pkey PRIMARY KEY (id);", // as pg_dump writes it: the table is empty
+    "ALTER TABLE users ADD COLUMN unique_id int;", "ALTER TABLE users DROP CONSTRAINT users_email;", "-- ADD UNIQUE (email)\nSELECT 1;",
+  ])("passes %s", (sql) => {
+    expect(rules(on + sql)).toEqual([]);
+  });
+});
+
 describe("lintMigration — P10: bare ADD CONSTRAINT CHECK validates under AccessExclusive (SCENARIO #4)", () => {
   it("flags a bare ADD CONSTRAINT CHECK as an error", () => {
     const result = lintMigration(fixture("bare-check.sql"));
@@ -190,6 +211,25 @@ describe("lintMigration and safeMigration — a DO block, which Postgres runs li
     expect(failed).toBe(true);
     expect(violations.map((v) => [v.rule, v.line])).toEqual([["P10", 2], ["P14", 2]]);
     expect(rules(body(`SET LOCAL lock_timeout = '3s';\n ${foreignKey.replace(";", " NOT VALID;")}`))).toEqual([]);
+  });
+
+  it.each([
+    ["a psql line above it", (sql: string) => `\\set ON_ERROR_STOP on\n${body(sql)}`],
+    ["the language in quotes", (sql: string) => body(sql).replace("DO $$", "DO LANGUAGE 'plpgsql' $$")],
+    ["a comment with a quote in it", (sql: string) => body(sql).replace("DO $$", "DO -- only if it isn't there\n$$")],
+  ])("reads the block with %s too", (_what, make) => {
+    expect(rules(make(foreignKey))).toContain("P10");
+  });
+
+  it("says that it did not read SQL that the block builds as text", () => {
+    const built = body(`EXECUTE 'ALTER TABLE posts ADD CONSTRAINT posts_user_fk FOREIGN KEY (user_id) REFERENCES users(id)';`);
+    expect(rules(built)).toContain("EXECUTE");
+    expect(safeMigration(built).notes.join("\n")).toMatch(/EXECUTE/);
+    expect(rules(body("CREATE TRIGGER t BEFORE UPDATE ON posts FOR EACH ROW EXECUTE FUNCTION touch();"))).not.toContain("EXECUTE");
+  });
+
+  it("does not hang on a line of dashes below a psql line", () => {
+    expect(rules(`\\set ON_ERROR_STOP on\n${"-".repeat(200)}\n/* a */ /* b */\nCREATE TABLE t (id int);`)).not.toContain("P10");
   });
 
   it("migration safe leaves the block as it is, turns the timeout on, and says that the statement is still in it", () => {

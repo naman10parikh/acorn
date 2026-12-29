@@ -6,9 +6,9 @@
 //         the live-DB harness; the shell here states the contract + delegates / reports the precondition.)
 
 import { Command } from "commander";
-import { readFileSync, readdirSync, statSync } from "node:fs";
-import { join } from "node:path";
+import { statSync } from "node:fs";
 import { lintRls } from "../lint/rls.js";
+import { readScripts, sqlFilesIn } from "../lint/sql-files.js";
 import { genRlsPolicy, type AuthMode } from "../gen/rls-policy.js";
 import { renderLint, emitSql } from "../cli/render.js";
 
@@ -29,7 +29,8 @@ export function rlsCommand(): Command {
         return;
       }
       // The files run in the order of their names, so a later one can turn RLS on or off, or drop or rename a table.
-      const code = renderLint(lintRls(files.map((f) => readFileSync(f, "utf8"))), { json: opts.json, label: `rls lint (${files.length} file${files.length === 1 ? "" : "s"})` });
+      // A file that undoes another one beside it does not run with the rest.
+      const code = renderLint(lintRls(readScripts(files)), { json: opts.json, label: `rls lint (${files.length} file${files.length === 1 ? "" : "s"})` });
       process.exitCode = code;
     });
 
@@ -55,7 +56,7 @@ export function rlsCommand(): Command {
       process.stderr.write(
         `acorn rls test — runs ${file} as role '${opts.as}' (NEVER the Supabase SQL Editor — it runs as postgres and bypasses ALL RLS).\n` +
           `Requires an ephemeral Postgres (the sandbox component): start one with\n` +
-          `  docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 supabase/postgres:15.8.1.135\n` +
+          `  docker run -d -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 supabase/postgres:15.8.1.135\n` +
           `then the integration test (test/integration/rls.test.ts) asserts: user A reads only A's rows; an anon SELECT returns 0; a foreign-tenant INSERT is rejected by WITH CHECK.\n`,
       );
       // Not wired yet (E3): nothing was tested, so never exit 0, with or without a DATABASE_URL.
@@ -74,10 +75,5 @@ function collectSql(path: string): string[] {
     process.stderr.write(`acorn rls lint: path not found: ${path}\n`);
     process.exit(2);
   }
-  if (st.isFile()) return [path];
-  const out: string[] = [];
-  for (const entry of readdirSync(path)) {
-    if (entry.endsWith(".sql")) out.push(join(path, entry));
-  }
-  return out.sort();
+  return st.isFile() ? [path] : sqlFilesIn(path);
 }

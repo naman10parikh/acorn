@@ -10,8 +10,8 @@
 //
 // [EXPERTISE-MAP §3d, SCENARIO #4/#5]
 
-import { ADD_FOREIGN_KEY, CHANGE_TYPE, CREATE_INDEX, SETS_LOCK_TIMEOUT, SET_NOT_NULL, followLockTimeout, lintMigration } from "../lint/migration.js";
-import { NAME, splitStatements, stripNoise, type Statement } from "../lint/sql-util.js";
+import { ADD_FOREIGN_KEY, ADD_INDEXED, CHANGE_TYPE, CREATE_INDEX, SETS_LOCK_TIMEOUT, SET_NOT_NULL, followLockTimeout, lintMigration } from "../lint/migration.js";
+import { DO_BODY, NAME, splitStatements, stripNoise, type Statement } from "../lint/sql-util.js";
 
 const LOCK_TIMEOUT_STMT = "SET lock_timeout = '3s';";
 const ADD_CHECK = new RegExp(String.raw`\badd\s+(?:constraint\s+${NAME}\s+)?check\b`, "i");
@@ -40,7 +40,7 @@ export function safeMigration(input: string): SafeRewrite {
     // The script's own setting can come too late, or turn the timeout off: pg_dump writes `SET lock_timeout = 0` at the top.
     if (!timeoutAfter(st) && /^(?:alter|create|do|drop|truncate|reindex|cluster|lock)\b/i.test(st.sql)) turnOn();
     // A DO block is a program: its statements stay as they are, so say which of them the lint still flags.
-    const held = /^do\b/i.test(st.sql) ? lintMigration(st.raw).violations.filter((v) => v.severity === "error" && v.rule !== "P14") : [];
+    const held = DO_BODY.test(st.source) ? lintMigration(st.raw).violations.filter((v) => v.rule === "EXECUTE" || (v.severity === "error" && v.rule !== "P14")) : [];
     if (held.length > 0) {
       const flagged = [...new Set(held.map((v) => v.rule))].join(", ");
       out.push(`-- acorn: NOT rewritten, because it is in a DO block (${flagged}). Move the flagged statement out of the block, then run this again.`);
@@ -77,6 +77,12 @@ function rewriteStatement(st: Statement, notes: string[]): string {
     );
     notes.push("CREATE INDEX → CONCURRENTLY (P12). Note: cannot run inside a txn block; on failure DROP the INVALID index and retry.");
     return `${fixed};`;
+  }
+
+  // ADD ... UNIQUE, PRIMARY KEY or EXCLUDE: the index needs a name and a check that the values are unique, so only say it (P12)
+  if (ADD_INDEXED.test(s)) {
+    notes.push("ADD UNIQUE, PRIMARY KEY or EXCLUDE left as it is (P12): on a table that holds rows, CREATE UNIQUE INDEX CONCURRENTLY first, then ADD CONSTRAINT ... USING INDEX. An EXCLUDE has no such way.");
+    return `${raw};  -- acorn (P12): builds its index under AccessExclusive; see the note`;
   }
 
   // ADD CONSTRAINT ... CHECK (not already NOT VALID) → NOT VALID + VALIDATE (P10)

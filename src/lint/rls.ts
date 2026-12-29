@@ -23,9 +23,9 @@ interface Mut {
 type Tables = Map<string, { readonly name: string; readonly line: number } | null>;
 
 /** Lint a SQL script for the 9 RLS pitfalls, or several that run one after the other, such as a folder of migrations. */
-export function lintRls(scripts: string | readonly string[]): LintResult {
+export function lintRls(scripts: string | readonly (string | { readonly undo: string })[]): LintResult {
   const tables: Tables = new Map();
-  const found = [scripts].flat().flatMap((sql) => lintScript(sql, tables));
+  const found = [scripts].flat().flatMap((script) => (typeof script === "string" ? lintScript(script, tables) : lintScript(script.undo, tables, true)));
   // P1 — every table the scripts leave behind must have RLS enabled.
   const open = [...tables].flatMap(([table, left]) => (left ? [withoutRls(table, left)] : []));
   return toResult([...open, ...found]);
@@ -45,21 +45,21 @@ function withoutRls(table: string, { name, line }: { readonly name: string; read
 }
 
 /** Follow one script's tables in `schema`, and return what its policies break (P2-P9). */
-function lintScript(sql: string, schema: Tables): Violation[] {
+function lintScript(sql: string, schema: Tables, undo = false): Violation[] {
   const statements = executedStatements(sql);
   const violations: Violation[] = [];
   const sink: Mut = { push: (v) => violations.push(v) };
 
   // ---- pass 1: catalog the schema ----
   // The part of a goose or dbmate file that undoes it does not run with the rest: a DROP TABLE there drops nothing.
-  const parts = [...sql.matchAll(PART)].map((m) => ({ line: lineAt(sql, m.index), down: /down/i.test(m[0]) }));
+  const parts = [{ line: 0, down: undo }, ...[...sql.matchAll(PART)].map((m) => ({ line: lineAt(sql, m.index), down: /down|undo|drop below/i.test(m[0]) }))];
   const undone: Tables = new Map(); // the tables that a down part brings back
   const policiesByTable = new Map<string, Statement[]>();
   const indexedColsByTable = new Map<string, Set<string>>();
 
   for (const st of statements) {
     const s = st.sql;
-    const tables = parts.filter((part) => part.line < st.line).at(-1)?.down ? undone : schema;
+    const tables = parts.filter((part) => part.line <= st.line).at(-1)?.down ? undone : schema;
     const into = st.inDo ? null : SELECT_INTO.exec(s); // in PL/pgSQL, SELECT INTO sets a variable
     if (into || /\bcreate\s+(?:unlogged\s+)?table\b/i.test(s)) {
       const name = writtenAt(st, into ?? TABLE.exec(s));
@@ -78,6 +78,10 @@ function lintScript(sql: string, schema: Tables): Violation[] {
       if (left !== undefined) tables.set(asPostgresReads(name), left && { name, line: left.line });
     } else if (/\bdrop\s+table\b/i.test(s)) {
       for (const m of s.matchAll(DROPPED)) tables.delete(nameAt(st, m));
+    } else if (/\bdrop\s+schema\b[\s\S]*\bcascade\b/i.test(s)) {
+      // Every table in the schema goes too. A table in public is kept under its bare name.
+      const gone = new Set([...s.matchAll(DROPPED_SCHEMA)].map((m) => nameAt(st, m)));
+      for (const t of [...tables.keys()]) if (gone.has(t.includes(".") ? t.slice(0, t.indexOf(".")) : "public")) tables.delete(t);
     } else if (/\bcreate\s+policy\b/i.test(s)) {
       const t = nameAt(st, POLICY_ON.exec(s));
       if (t) {
@@ -192,10 +196,13 @@ const SELECT_INTO = new RegExp(
 );
 /** each table that a `DROP TABLE a, b` names. */
 const DROPPED = new RegExp(String.raw`(?:\bdrop\s+table\s+(?:if\s+exists\s+)?|(?<=\bdrop\s+table\b[\s\S]*),\s*)${NAME}`, "gid");
+/** each schema that a `DROP SCHEMA a, b CASCADE` names. */
+const DROPPED_SCHEMA = new RegExp(String.raw`(?:\bdrop\s+schema\s+(?:if\s+exists\s+)?|(?<=\bdrop\s+schema\b[\s\S]*),\s*)${NAME}`, "gid");
 /** the new name of a table, or its new schema. */
 const MOVED = new RegExp(String.raw`\b(?:rename\s+to|(set\s+schema))\s+${NAME}`, "id");
-/** where the up part or the down part of a goose, sql-migrate, dbmate or node-pg-migrate file starts. */
-const PART = /^[ \t]*--\s*(?:\+\w+\s+(?:up|down)|migrate:(?:up|down)|(?:up|down)\s+migration)\b/gim;
+/** where the up part or the down part of a file starts, as goose, sql-migrate, dbmate, node-pg-migrate, tern, Play, MyBatis, shmig and rambler mark it. */
+const PART =
+  /^[ \t]*(?:--|#)[ \t=/-]*(?:\+\w+[ \t]+(?:up|down)\b|migrate:(?:up|down)\b|(?:rambler[ \t]+)?(?:up|down)(?:[ \t]+migration\b|[ \t=-]*$)|!(?:ups|downs)\b|create above \/ drop below\b|@undo\b)/gim;
 /** the table a `CREATE POLICY ... ON <table>` targets, and the one a `CREATE INDEX` does, with its columns. */
 const ON = new RegExp(String.raw`\bon\s+(?:only\s+)?${NAME}`, "id");
 const POLICY_ON = new RegExp(String.raw`\bcreate\s+policy\b[\s\S]*?${ON.source}`, "id");

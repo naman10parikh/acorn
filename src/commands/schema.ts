@@ -26,10 +26,12 @@ const PROBE_TABLE = /^[A-Za-z_][A-Za-z0-9_$]*(\.[A-Za-z_][A-Za-z0-9_$]*)?$/;
  * is 0 with and without RLS.
  */
 export function anonProbeSql(table: string): string {
+  const forAnon =
+    `SELECT pg_get_expr(polqual, polrelid) AS allows FROM pg_policy WHERE polrelid = '${table}'::regclass AND polpermissive AND polcmd IN ('r', '*') ` +
+    `AND EXISTS (SELECT 1 FROM unnest(polroles) AS role WHERE role = 0 OR pg_has_role('anon', role, 'USAGE'))`;
   return (
-    `SELECT count(*) AS n, row_security_active('${table}') AS rls, (SELECT count(*) FROM pg_policy ` +
-    `WHERE polrelid = '${table}'::regclass AND polpermissive AND polcmd IN ('r', '*') AND pg_get_expr(polqual, polrelid) = 'true' ` +
-    `AND (polroles = '{0}' OR 'anon'::regrole::oid = ANY (polroles))) AS open FROM ${table}`
+    `SELECT count(*) AS n, row_security_active('${table}') AS rls, (SELECT count(*) FROM (${forAnon}) AS p WHERE allows = 'true') AS open, ` +
+    `(SELECT count(*) FROM (${forAnon}) AS p) AS policies FROM ${table}`
   );
 }
 
@@ -40,13 +42,14 @@ export function anonProbeSql(table: string): string {
  */
 export function anonProbeVerdict(table: string, anon: SqlRunResult): { exitCode: 0 | 1 | 2; line: string } {
   if (!anon.ok) {
-    if (/permission denied/i.test(anon.stderr)) {
+    // Only a denied table or schema: "permission denied to set role" means that nothing ran as anon.
+    if (/permission denied for\b/i.test(anon.stderr)) {
       return { exitCode: 0, line: `RLS verified on ${table}: anon is denied (no GRANT to the public key), probed as anon, not the SQL Editor.` };
     }
     const reason = anon.stderr.trim().split("\n")[0] || `psql exit ${anon.code}`;
     return { exitCode: 2, line: `RLS not verified on ${table}: the anon probe failed: ${reason}` };
   }
-  const [, rows, rls, open] = /^[ \t]*(\d+)[ \t]*\|[ \t]*([tf])[ \t]*\|[ \t]*(\d+)[ \t]*$/m.exec(anon.stdout) ?? [];
+  const [, rows, rls, open, policies] = /^[ \t]*(\d+)[ \t]*\|[ \t]*([tf])[ \t]*\|[ \t]*(\d+)[ \t]*\|[ \t]*(\d+)[ \t]*$/m.exec(anon.stdout) ?? [];
   if (rows === undefined) {
     return { exitCode: 2, line: `RLS not verified on ${table}: could not read the answer to the anon probe.` };
   }
@@ -57,7 +60,10 @@ export function anonProbeVerdict(table: string, anon: SqlRunResult): { exitCode:
     const why = rls === "t" ? "a policy with USING (true) lets anon in" : "RLS is off";
     return { exitCode: 1, line: `RLS FAILED on ${table}: ${why}. anon sees no rows only because the table is empty, and will read every row you add.` };
   }
-  return { exitCode: 0, line: `RLS verified on ${table}: RLS is on and anon SELECT returns 0 rows, probed as anon, not the SQL Editor.` };
+  if (policies !== "0") {
+    return { exitCode: 2, line: `RLS not verified on ${table}: anon sees no rows now, but ${policies} policy(ies) can let anon in, and this check does not read their conditions. Limit them to a role (TO authenticated), or make sure by hand that each condition is false for anon.` };
+  }
+  return { exitCode: 0, line: `RLS verified on ${table}: RLS is on, no policy lets anon in, and anon SELECT returns 0 rows, probed as anon, not the SQL Editor.` };
 }
 
 /**

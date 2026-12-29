@@ -3,7 +3,8 @@
 // Pure SQL-text analysis, NO LLM (HARNESS-OVERRIDES §4). Each rule is a brain pitfall + its lock class:
 //   P10  bare ADD CONSTRAINT CHECK / SET NOT NULL / ADD FK  → AccessExclusive full scan   [SCENARIO #4, 84M rows/4h12m]
 //   P11  ALTER COLUMN TYPE on a table                       → table rewrite under AccessExclusive
-//   P12  CREATE INDEX without CONCURRENTLY                   → AccessExclusive for the build duration
+//   P12  CREATE INDEX without CONCURRENTLY, or a UNIQUE, PRIMARY KEY or EXCLUDE added to a table that is already there
+//        → AccessExclusive for the build duration
 //   P13  bare RENAME / DROP COLUMN                           → breaks the still-running old app version
 //   P14  no `SET lock_timeout` in the migration             → a waiting lock freezes the whole table
 //
@@ -20,6 +21,9 @@ export const SET_NOT_NULL = new RegExp(String.raw`${ALTER_COLUMN}set\s+not\s+nul
 export const CHANGE_TYPE = new RegExp(String.raw`\balter\s+table\b[\s\S]*${ALTER_COLUMN}(?:set\s+data\s+)?type\b`, "i");
 export const ADD_FOREIGN_KEY = new RegExp(String.raw`\badd\s+(?:constraint\s+${NAME}\s+)?foreign\s+key\b`, "i");
 export const CREATE_INDEX = /\bcreate\s+(?:unique\s+)?index\b(?!\s+concurrently\b)/i;
+
+/** A constraint that builds an index while it holds the lock. With USING INDEX the index is there already. */
+export const ADD_INDEXED = new RegExp(String.raw`\badd\s+(?:constraint\s+${NAME}\s+)?(?:unique|primary\s+key|exclude)\b(?![\s\S]*\busing\s+index\b(?!\s+tablespace\b))`, "i");
 
 const NOT_NULL_CHECK = new RegExp(String.raw`\badd\s+constraint\s+${NAME}\s+check\s*\(\s*${NAME}\s+is\s+not\s+null\s*\)`, "gid");
 const VALIDATE = new RegExp(String.raw`\bvalidate\s+constraint\s+${NAME}`, "gid");
@@ -66,6 +70,7 @@ export function lintMigration(sql: string): LintResult {
   let unguardedDdl = false; // some statement took a lock with no lock_timeout in force
   const checks = new Map<string, string>(); // table and constraint → the column that its CHECK (... IS NOT NULL) covers
   const proven = new Set<string | undefined>(); // the columns whose CHECK an earlier statement validated
+  const created = new Set<string>(); // the tables that this script makes: empty, so an index on one takes no time
 
   for (const st of statements) {
     const s = st.sql;
@@ -111,6 +116,13 @@ export function lintMigration(sql: string): LintResult {
         `'CREATE INDEX' without CONCURRENTLY holds AccessExclusive for the whole build, blocking writes. Use 'CREATE INDEX CONCURRENTLY' (caveat: can't run in a txn block; on failure leaves an INVALID index to DROP + retry).`));
     }
 
+    if (/\bcreate\s+(?:unlogged\s+)?table\b/i.test(s)) created.add(tableNameFrom(st));
+    if (s.split(/,(?=\s*add\b)/i).some((action) => ADD_INDEXED.test(action)) && !created.has(tableNameFrom(st))) {
+      sawHotDdl = true;
+      violations.push(mk("P12", st.line, "error", "AccessExclusive",
+        `'ADD ... UNIQUE', 'ADD PRIMARY KEY' and 'ADD ... EXCLUDE' build an index under AccessExclusive, which stops every read and write until it is done. Run 'CREATE UNIQUE INDEX CONCURRENTLY' first, then 'ADD CONSTRAINT ... UNIQUE USING INDEX' (or PRIMARY KEY USING INDEX). An EXCLUDE has no such way: add it in a quiet hour.`));
+    }
+
     // P13 — bare RENAME / DROP COLUMN breaks the old app version mid rolling-deploy.
     if (/\brename\s+(column|to)\b/i.test(s)) {
       sawHotDdl = true;
@@ -127,6 +139,12 @@ export function lintMigration(sql: string): LintResult {
     if (/\bdrop\s+table\b/i.test(s) && !/\bif\s+exists\b/i.test(s)) {
       violations.push(mk("P13", st.line, "warning", "AccessExclusive",
         `'DROP TABLE' (no IF EXISTS) is destructive and breaks any still-running consumer. Confirm no app version references it; prefer a deprecation window.`));
+    }
+
+    // SQL that a DO block builds as text is not read, so say so: a clean pass would be a guess.
+    if (st.inDo && /\bexecute\b(?!\s+(?:function|procedure|on)\b)/i.test(s)) {
+      violations.push(mk("EXECUTE", st.line, "warning", "none",
+        `This DO block runs SQL that it builds as text (EXECUTE). The lint does not read that text: look in it for the changes above yourself, or write them as plain statements.`));
     }
 
     if (sawHotDdl && !lockTimeoutOn) unguardedDdl = true;

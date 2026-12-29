@@ -14,14 +14,15 @@
 
 import { lintRls } from "../lint/rls.js";
 import { lintMigration, migrationOutageRisks } from "../lint/migration.js";
+import { readScripts, readSql, sqlFilesIn, type Script } from "../lint/sql-files.js";
 import { safeMigration } from "../transform/safe-migration.js";
 import { genRlsPolicy, type AuthMode } from "../gen/rls-policy.js";
 import { genConnString, type ConnProvider, type ConnRuntime } from "../gen/conn-string.js";
 import { planVector, type VectorProvider } from "../gen/vector-plan.js";
 import { decideTenancy } from "../gen/tenancy.js";
 import { searchBrain } from "../brain/search.js";
-import { readFileSync, existsSync, statSync, readdirSync } from "node:fs";
-import { join, resolve, dirname } from "node:path";
+import { existsSync, statSync } from "node:fs";
+import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 // Allowlist root for file-path arguments (BLOCKER fix, adversary finding #1). MCP callers reach acorn over
@@ -79,6 +80,11 @@ function num(args: Record<string, unknown>, key: string): number {
  * BLOCKER fix: an MCP caller can no longer turn a tool arg into an arbitrary file read.
  */
 function resolveSql(value: string): string {
+  return resolveScripts(value).map((s) => (typeof s === "string" ? s : s.undo)).join("\n;\n"); // the last statement of a file needs no ";"
+}
+
+/** The same, one script for each file of a folder, in the order that they run in. */
+function resolveScripts(value: string): Script[] {
   try {
     // Reject anything that isn't a path we'd accept BEFORE touching the filesystem: it must end in .sql
     // (file) or be an existing dir, and it must resolve inside the allowlist root. Resolving first then
@@ -87,10 +93,10 @@ function resolveSql(value: string): string {
     if (isContained(abs) && existsSync(abs)) {
       const st = statSync(abs);
       // Only .sql files are readable as paths — `.env`, `.pem`, etc. fall through to the check below.
-      if (st.isFile() && abs.endsWith(".sql")) return readFileSync(abs, "utf8");
+      if (st.isFile() && abs.endsWith(".sql")) return [readSql(abs)];
       if (st.isDirectory()) {
-        const files = readdirSync(abs).filter((f) => f.endsWith(".sql")).sort();
-        if (files.length > 0) return files.map((f) => readFileSync(join(abs, f), "utf8")).join("\n;\n"); // the last statement of a file needs no ";"
+        const files = sqlFilesIn(abs);
+        if (files.length > 0) return readScripts(files);
       }
     }
   } catch {
@@ -105,7 +111,7 @@ function resolveSql(value: string): string {
   if (path.test(text) || (/^[^;\n]+$/.test(text) && !SQL_START.test(text))) {
     throw new Error("'sql' looks like a path with no .sql this server can read, so nothing was checked. It reads files only inside its own package: pass the SQL text inline.");
   }
-  return value;
+  return [value];
 }
 
 /** A comment, or the first word of each command that Postgres has. */
@@ -162,7 +168,7 @@ export const TOOLS: readonly ToolDef[] = [
       required: ["sql"],
     },
     handler: (args) => {
-      const result = lintRls(resolveSql(str(args, "sql")));
+      const result = lintRls(resolveScripts(str(args, "sql")));
       return {
         violations: result.violations.map((v) => ({ rule: v.rule, table: v.table, line: v.line, severity: v.severity, message: v.message })),
         failed: result.failed,
@@ -209,7 +215,7 @@ export const TOOLS: readonly ToolDef[] = [
         precondition:
           "RLS tests run as the un-privileged role (SET ROLE " +
           as +
-          " + request.jwt.claims), NEVER the SQL Editor. This tool never opens a database, even when DATABASE_URL is set: nothing was tested, and this is not a fake pass. To test for real, start one with `docker run -d -e POSTGRES_PASSWORD=postgres -p 5432:5432 supabase/postgres:15.8.1.135`, then add your policy to test/integration/rls.test.ts, which today checks only its own table.",
+          " + request.jwt.claims), NEVER the SQL Editor. This tool never opens a database, even when DATABASE_URL is set: nothing was tested, and this is not a fake pass. To test for real, start one with `docker run -d -e POSTGRES_PASSWORD=postgres -p 127.0.0.1:5432:5432 supabase/postgres:15.8.1.135`, then add your policy to test/integration/rls.test.ts, which today checks only its own table.",
       };
     },
   },

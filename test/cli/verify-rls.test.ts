@@ -13,8 +13,9 @@ import { applySql, prodGuard, psqlAvailable, runRlsAsRole } from "../../src/sand
 
 const BIN = join(process.cwd(), "dist", "index.js");
 const ok = (stdout: string) => ({ ok: true, stdout, stderr: "", code: 0 });
-/** What psql prints for `anonProbeSql`: the rows anon sees, whether RLS is on, and the policies that let it read all. */
-const answer = (rows: number, rls: "t" | "f", open = 0) => ok(` n | rls | open \n---+-----+------\n ${rows} | ${rls}   |    ${open}\n(1 row)\n\n`);
+/** What psql prints for `anonProbeSql`: the rows anon sees, whether RLS is on, the policies that let it read all, and all policies that let it in. */
+const answer = (rows: number, rls: "t" | "f", open = 0, policies = open) =>
+  ok(` n | rls | open | policies \n---+-----+------+----------\n ${rows} | ${rls}   |    ${open} |        ${policies}\n(1 row)\n\n`);
 const failed = (stderr: string) => ({ ok: false, stdout: "", stderr, code: 3 });
 
 describe("--verify-rls verdict on the anon probe (no DB)", () => {
@@ -38,6 +39,18 @@ describe("--verify-rls verdict on the anon probe (no DB)", () => {
     const open = anonProbeVerdict("public.notes", answer(0, "t", 1));
     expect(open.exitCode).toBe(1);
     expect(open.line).toMatch(/USING \(true\)/);
+  });
+
+  it("a policy that may let anon in is not proven by an empty table (exit 2)", () => {
+    const v = anonProbeVerdict("public.notes", answer(0, "t", 0, 1));
+    expect(v.exitCode).toBe(2);
+    expect(v.line).toMatch(/not verified/);
+  });
+
+  it("a probe that never became anon is not a pass (exit 2)", () => {
+    const v = anonProbeVerdict("public.notes", failed('ERROR:  permission denied to set role "anon"'));
+    expect(v.exitCode).toBe(2);
+    expect(v.line).toMatch(/not verified/);
   });
 
   it("anon denied by a missing GRANT passes (exit 0)", () => {

@@ -6,8 +6,9 @@
 // ledger-backfill → print how to backfill the ORM ledger after a cross-provider restore. Writes nothing, exits 2.
 
 import { Command } from "commander";
-import { readFileSync, statSync } from "node:fs";
+import { statSync } from "node:fs";
 import { lintMigration } from "../lint/migration.js";
+import { readSql } from "../lint/sql-files.js";
 import { splitStatements } from "../lint/sql-util.js";
 import { safeMigration } from "../transform/safe-migration.js";
 import { renderLint, emitSql, emitNotes } from "../cli/render.js";
@@ -33,7 +34,7 @@ function readMigrationFile(file: string, verb: string): string {
     );
     process.exit(2);
   }
-  return readFileSync(file, "utf8");
+  return readSql(file);
 }
 
 export function migrationCommand(): Command {

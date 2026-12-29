@@ -167,7 +167,9 @@ function pushStatement(
   out.push({ sql, source: rawSlice.slice(lead), raw: rawSlice.trim(), line });
 }
 
-const DO_BODY = /^do\b[^$']*(?:(\$\w*\$)([\s\S]*?)\1|'((?:[^']|'')*)')/id;
+/** What can stand before a DO block and between its words: white space, a comment, or a line of psql's own such as \set. */
+const GAP = String.raw`(?:\s|--.*(?:\n|$)|\\.*(?:\n|$)|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
+export const DO_BODY = new RegExp(String.raw`^${GAP}do\b${GAP}(?:language\s+["'\w]+${GAP})?(?:(\$\w*\$)([\s\S]*?)\1|e?'((?:[^']|'')*)')`, "id");
 /** What can stand before a statement in PL/pgSQL: BEGIN, IF ... THEN, ELSE, LOOP. */
 const BLOCK_WORDS = /^[\s\S]*?\b(?:begin|then|else|loop)\s+(?=(?:alter|create|drop|reset|set)\b)/i;
 

@@ -61,7 +61,7 @@ Most verbs also have an MCP tool. CLI only: `migration apply`, `migration ledger
 
 **Limits today. Read these before you report a result:**
 
-- `rls test`, `vector recall` and `migration ledger-backfill` only print instructions. They check nothing, so never report one as a pass, whatever its exit code. `pnpm test` with a dev `DATABASE_URL` and `psql` installed runs a live RLS check, but only on its own `it_tickets` table. To prove another policy, add a test for it in `test/integration/rls.test.ts`.
+- `rls test`, `vector recall` and `migration ledger-backfill` only print instructions. They check nothing, so never report one as a pass, whatever its exit code. `pnpm test` with a dev `DATABASE_URL` and `psql` installed runs live RLS checks on tables of its own: one policy written by hand, and the policies that `acorn schema` generates for a small brief. To prove another policy, add a test for it in `test/integration/rls.test.ts`.
 - The lints read a `DO` block as if each of its conditions holds. They do not read SQL that a block builds as text for `EXECUTE`: `migration lint` warns about it. `migration safe` leaves a flagged `DO` block as it is and says so.
 - `acorn schema` does not print its SQL. Add `--apply` to write it to `migrations/0001_acorn_schema.sql` in the current folder. With no ready database it still writes the file, then exits 2.
 - `acorn schema` compares the tenant column with a JWT claim named after the first entity, for example `app_metadata.org_id` for orgs. The claim must hold the tenant's uuid and your server must set it; without it a signed-in user sees no rows. Never read it from `user_metadata`, which a user can edit. When the first entity is `users`, the policy uses `auth.uid()`.

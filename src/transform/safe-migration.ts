@@ -10,7 +10,7 @@
 //
 // [EXPERTISE-MAP §3d, SCENARIO #4/#5]
 
-import { ADD_FOREIGN_KEY, ADD_INDEXED, CHANGE_TYPE, CREATE_INDEX, SETS_LOCK_TIMEOUT, SET_NOT_NULL, followLockTimeout, lintMigration } from "../lint/migration.js";
+import { ADD_FOREIGN_KEY, ADD_INDEXED, CHANGE_TYPE, CREATE_INDEX, RENAME_COLUMN, SETS_LOCK_TIMEOUT, SET_NOT_NULL, followLockTimeout, lintMigration } from "../lint/migration.js";
 import { DO_BODY, NAME, splitStatements, stripNoise, type Statement } from "../lint/sql-util.js";
 
 const LOCK_TIMEOUT_STMT = "SET lock_timeout = '3s';";
@@ -140,7 +140,7 @@ function rewriteStatement(st: Statement, notes: string[]): string {
   }
 
   // RENAME COLUMN → expand→backfill→contract scaffold (P13)
-  if (/\brename\s+column\b/i.test(s)) {
+  if (RENAME_COLUMN.test(s)) {
     const { table, from, to } = renameParts(raw);
     notes.push("RENAME COLUMN replaced with an expand→backfill→contract scaffold (P13 — a bare rename breaks the running old app version).");
     return [
@@ -214,7 +214,7 @@ function columnFromSetNotNull(sql: string): string {
 
 function renameParts(sql: string): { table: string; from: string; to: string } {
   const table = alterTarget(sql);
-  const m = new RegExp(String.raw`\brename\s+column\s+${NAME}\s+to\s+${NAME}`, "i").exec(sql);
+  const m = new RegExp(String.raw`\brename\s+(?:column\s+)?${NAME}\s+to\s+${NAME}`, "i").exec(sql);
   return {
     table,
     from: m ? m[1] : "<old>", // keep the quotes, as in columnFromSetNotNull

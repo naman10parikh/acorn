@@ -75,9 +75,9 @@ Default the agent's connection to a scoped role, never `service_role`, for user-
 
 ### Evidence over vibes
 Every strong claim carries a receipt (a CVE, a postmortem, a benchmark, a `brain/*.md` citation). State a
-default and *name the dispute* (`brain/GAPS-AND-DISPUTES.md`) rather than fake-resolving it. Every run
-emits a structured record with the DB verdict (migration safety class, RLS-coverage %) →
-`logs/runs.jsonl`.
+default and *name the dispute* (`brain/GAPS-AND-DISPUTES.md`) rather than fake-resolving it. `migration
+apply` and `schema --apply` write a record with the migration's safety class to `logs/runs.jsonl`; its
+RLS-coverage field is still empty. The other commands write no verdict there.
 
 ## How acorn is reached
 acorn is a **tool-employee** (not a messaging channel). Reachable via **CLI** (`acorn --help`),

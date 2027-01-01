@@ -8,13 +8,13 @@
 
 acorn is the **database employee** on the Energy platform; `AGENTS.md` lists its six jobs, every command and
 the 12 house rules. Give it a one-line product brief and it designs the schema, writes the migrations,
-isolates each tenant with row-level security, and proves it with tests — on an ephemeral branch/dev
+isolates each tenant with row-level security, and checks one table as `anon`, not one tenant against another — on an ephemeral branch/dev
 database, never production. A fresh Claude session that reads `brain/` alone should become *dangerous* in
 this vertical.
 
 ## Build and check
 - `pnpm install && pnpm build` compiles `src/` to `dist/`. Rebuild after every change in `src/`: the CLI, MCP and chaos tests and `eval/eval.py` run `dist/`, so a stale build tests old code.
-- `pnpm test` runs every test. One file: `pnpm exec vitest run test/lint/rls.test.ts`.
+- `pnpm test` runs every test in `test/`. After you change a guard, also run `node --test .claude/hooks/check-guards.mjs`. One file: `pnpm exec vitest run test/lint/rls.test.ts`.
 - `python3 eval/eval.py --l1-only` and `python3 eval/judge.py --selftest` need no database and no key.
 - Live-database tests skip unless `DATABASE_URL` is a local, branch or dev address and `psql` is installed. Report them as skipped, not passed.
 - The full `eval/eval.py` runs only text checks for its database tasks (G1, G2, G3, G7, G9, G10) and reports them as skipped, even with `DATABASE_URL` set. A skip does not prove live behaviour.
@@ -65,7 +65,7 @@ rules 1 to 4. `test/integration/rls.test.ts` runs RLS as the un-privileged role;
 Decompose every breaking change into expand→dual-write/backfill→contract. `SET lock_timeout` on every
 migration (fail fast, never queue behind a long query and freeze the table). `NOT VALID`+`VALIDATE` for
 NOT NULL/CHECK/FK; `CREATE INDEX CONCURRENTLY`; never a bare `RENAME`/`DROP`/`ALTER COLUMN TYPE` on a hot
-table. acorn IS the automation that enforces this (`acorn migration lint`/`safe`).
+table. `acorn migration lint` and `safe` help, but exit 0 does not rule out a bare `RENAME` or `DROP`: look for those yourself.
 
 ### Never `push` to prod; branch/dev only
 `drizzle-kit generate`→review→`migrate`, **never `push`** past dev (`push` can silently turn a rename

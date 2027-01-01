@@ -21,6 +21,9 @@ export const SET_NOT_NULL = new RegExp(String.raw`${ALTER_COLUMN}set\s+not\s+nul
 export const CHANGE_TYPE = new RegExp(String.raw`\balter\s+table\b[\s\S]*${ALTER_COLUMN}(?:set\s+data\s+)?type\b`, "i");
 export const ADD_FOREIGN_KEY = new RegExp(String.raw`\badd\s+(?:constraint\s+${NAME}\s+)?foreign\s+key\b`, "i");
 export const CREATE_INDEX = /\bcreate\s+(?:unique\s+)?index\b(?!\s+concurrently\b)/i;
+export const RENAME_COLUMN = new RegExp(String.raw`\brename\s+(?:column\s+)?(?!(?:column|constraint|to)\b)${NAME}\s+to\b`, "i");
+// An action of its own, so that `ALTER COLUMN a DROP DEFAULT` is not one.
+const DROP_COLUMN = new RegExp(String.raw`(?:\balter\s+table\s+(?:if\s+exists\s+)?(?:only\s+)?${NAME}(?:\s*\*)?|,)\s*drop\s+(?!constraint\b)${NAME}`, "i");
 
 /** A constraint that builds an index while it holds the lock. With USING INDEX the index is there already. */
 export const ADD_INDEXED = new RegExp(String.raw`\badd\s+(?:constraint\s+${NAME}\s+)?(?:unique|primary\s+key|exclude)\b(?![\s\S]*\busing\s+index\b(?!\s+tablespace\b))`, "i");
@@ -124,12 +127,12 @@ export function lintMigration(sql: string): LintResult {
     }
 
     // P13 — bare RENAME / DROP COLUMN breaks the old app version mid rolling-deploy.
-    if (/\brename\s+(column|to)\b/i.test(s)) {
+    if (/\brename\s+(column|to)\b/i.test(s) || RENAME_COLUMN.test(s)) {
       sawHotDdl = true;
       violations.push(mk("P13", st.line, "warning", "AccessExclusive",
         `A bare RENAME breaks the still-running old app version during a rolling deploy. Expand→dual-write→backfill→contract: add the new name, backfill, switch reads, drop the old a release later.`));
     }
-    if (/\bdrop\s+column\b/i.test(s)) {
+    if (/\bdrop\s+column\b/i.test(s) || (/\balter\s+table\b/i.test(s) && DROP_COLUMN.test(s))) {
       sawHotDdl = true;
       violations.push(mk("P13", st.line, "warning", "AccessExclusive",
         `A bare DROP COLUMN 500s old app instances that still reference it mid-deploy. Drop the old column a release AFTER the code stops using it (the contract phase).`));

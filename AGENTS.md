@@ -1,7 +1,7 @@
 # AGENTS.md — acorn, the database employee
 
 > How a coding agent (Claude Code, the energy hub, a sibling employee) drives acorn. acorn is a
-> **tool-employee**: every capability is reachable via the **CLI** (`acorn --help`) and the **MCP server**
+> **tool-employee**: every capability is reachable via the **CLI** (`acorn --help`), and most of them via the **MCP server**
 > (server name `acorn`, 12 tools, stdio). Powered by Energy.
 
 ## What acorn IS
@@ -12,14 +12,14 @@ The Energy fleet's Postgres/Supabase/Neon/Convex domain expert. acorn:
 2. **Isolates tenants safely (RLS as the floor)** — deny-by-default, two policies per table, wrapped `(select auth.uid())`, indexed predicate, BOTH `USING` + `WITH CHECK`, the Clerk `::text` cast.
 3. **Ships a schema change without an outage** — expand→migrate→contract, the lock taxonomy, `NOT VALID`+`VALIDATE`, `CONCURRENTLY`, `lock_timeout` on every migration.
 4. **Stores and searches embeddings** — pgvector HNSW default, `halfvec` ≥1536-dim, `hnsw.iterative_scan` for tenant-filtered ANN, measure-recall-first.
-5. **Operates a database AS AN AGENT** — provision a branch/dev DB → migrate → verify → merge-or-destroy; the lethal-trifecta defenses; never an MCP at prod. *This is what makes acorn acorn.*
+5. **Operates a database AS AN AGENT** — provision a branch/dev DB → migrate → verify → delete the branch yourself; the lethal-trifecta defenses; never an MCP at prod. *This is what makes acorn acorn.*
 6. **Survives a disaster** — PITR fundamentals, monitored WAL archiving, restore drills.
 
 ## Build, test and evaluate
 
 ```
 pnpm install && pnpm build              # compiles src/ to dist/; rebuild after every change in src/
-pnpm test                               # every test; live-database tests skip without a dev DATABASE_URL and psql
+pnpm test                               # every test in test/, not .claude/hooks/check-guards.mjs; live-database tests skip without a dev DATABASE_URL and psql
 python3 eval/eval.py --l1-only          # 12 checks on acorn's output, not all 12 house rules; no database, no key
 python3 eval/judge.py --selftest        # the migration judge checks itself; no database, no key
 ```
@@ -51,9 +51,9 @@ and the connection-string contract — the *consumer* of those is someone else's
 ## Where the harness is
 
 - `.claude/rules/core.md` loads in every chat. The other files in `.claude/rules/` load only for the files they match.
-- `.claude/skills/` and `.claude/agents/` help you work on this repository. `skills/` and `hooks/` in the root ship to plugin users.
+- `.claude/skills/` and `.claude/agents/` help you work on this repository. `skills/`, `hooks/` and the agents `rls-auditor` and `migration-safety-reviewer` ship to plugin users.
 - `.claude/settings.json` wires the hooks: the `drizzle-kit push` block, the dangerous-command block and the secrets guard.
-- Smaller models: remove the claudeMdExcludes line in .claude/settings.json to load .claude/rules/steps/.
+- Smaller models: read the files in `.claude/rules/steps/` before you start. Do not edit `.claude/settings.json` for this: it also wires the guards.
 
 ## How to invoke — the CLI (`acorn`)
 
@@ -69,16 +69,16 @@ Most verbs also have an MCP tool. CLI only: `migration apply`, `migration ledger
 
 ```
 acorn schema "<domain brief>"                  # brief → tenancy decision + migration and RLS SQL (no typed schema). --apply writes the SQL and applies it to a dev DB; --verify-rls reads one table as anon. THE acceptance command.
-acorn rls lint <file.sql|dir>                  # flag every public.* table without RLS, unwrapped auth.uid(), missing WITH CHECK, recursive risk, missing predicate index (P1-P9). exit non-zero on violation.
+acorn rls lint <file.sql|dir>                  # flag every public.* table without RLS, unwrapped auth.uid(), missing WITH CHECK, recursive risk, missing predicate index (P1-P9). exit 1 on an error; the last two are warnings (exit 0).
 acorn rls gen <table> --tenant-col <c> --auth <clerk|supabase-jwt>   # emit the gated 2-policy block (service_role + per-tenant (select auth.uid())::text), USING+WITH CHECK, Clerk ::text cast.
 acorn rls test <file.sql> --as <anon|authenticated>                  # NOT BUILT: prints instructions and exits 2. It never runs the policy.
-acorn migration lint <file.sql>                # flag the 5 outage-makers (P10-P15): bare CHECK/NOT NULL/FK, ALTER TYPE on a big table, CREATE INDEX w/o CONCURRENTLY, bare RENAME/DROP, missing lock_timeout.
-acorn migration safe <file.sql>                # REWRITE unsafe DDL → NOT VALID+VALIDATE, CONCURRENTLY, inject SET lock_timeout, expand/contract scaffold for renames.
+acorn migration lint <file.sql>                # flag the 5 outage-makers (P10-P14): bare CHECK/NOT NULL/FK, any ALTER COLUMN TYPE, CREATE INDEX w/o CONCURRENTLY, bare RENAME/DROP (a warning, so exit 0), missing lock_timeout.
+acorn migration safe <file.sql>                # REWRITE unsafe DDL → NOT VALID+VALIDATE, CONCURRENTLY, inject SET lock_timeout, expand/contract scaffold for RENAME COLUMN and type changes. RENAME TO and DROP stay as they are.
 acorn migration apply --branch                 # apply <file.sql>, given after --branch, to an EPHEMERAL branch/dev DB only (refuses a prod DATABASE_URL). No file: applies nothing, exits 2.
 acorn migration ledger-backfill <dump>         # NOT BUILT: prints how to backfill __drizzle_migrations/_prisma_migrations after a restore, and exits 2. It writes nothing.
 acorn vector plan --dim <n> --provider <supabase|neon>   # choose HNSW + halfvec(≥1536) + op-class, emit CREATE TABLE/INDEX, inject hnsw.iterative_scan for tenant-filtered ANN.
 acorn vector recall <table>                    # NOT BUILT: prints advice and exits 2. It measures nothing.
-acorn conn gen --provider <supabase|neon> --runtime <serverless|serverful>   # emit the MANDATORY two-string contract: pooled :6543 prepare:false + direct :5432.
+acorn conn gen --provider <supabase|neon> --runtime <serverless|serverful>   # emit the MANDATORY two-string contract: pooled prepare:false + direct (:6543 and :5432 on Supabase only).
 acorn provision                                # checks that DATABASE_URL is a dev address. With none set, --provider neon and NEON_API_KEY create a Neon branch. It never migrates, verifies or deletes: delete the branch yourself.
 acorn backup plan --provider <...>             # prints general advice: WAL monitoring, PITR add-on, Time-Travel (Neon), restore drills. No RPO/RTO; the MCP tool returns them.
 acorn doctor                                   # health: provider PG major (feature-detect uuidv7), pgvector version, RLS-coverage %, connection-string sanity.
@@ -98,7 +98,7 @@ server reads a path only when it sits inside its own package.
 | `acorn_schema` | {brief, provider?, apply?} | {provider, tenancy, steps[], applied, precondition} |
 | `acorn_rls_lint` | {sql} | {violations:[{rule, table, line, severity}]} |
 | `acorn_rls_gen` | {table, tenant_col, auth} | {policy_sql} |
-| `acorn_rls_test` | {sql, as:"anon"\|"authenticated"} | {isolated, rows, raised?} |
+| `acorn_rls_test` | {sql, as:"anon"\|"authenticated"} | {isolated, rows, as, precondition} |
 | `acorn_migration_lint` | {sql, json?} | {outage_risks:[{rule, lock_class, line}]} |
 | `acorn_migration_safe` | {sql} | {rewritten_sql} |
 | `acorn_vector_plan` | {dim, provider} | {table_sql, index_sql, notes} |

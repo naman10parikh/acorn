@@ -116,6 +116,30 @@ describe("lintMigration — P13: bare RENAME / DROP breaks the running old app v
     const sql = `ALTER TABLE public.users DROP COLUMN legacy_flag;`;
     expect(rules(sql)).toContain("P13");
   });
+
+  it("warns without the word COLUMN too, and not on a constraint, a default or an enum value", () => {
+    const on = "SET lock_timeout = '3s';\n";
+    for (const ddl of [
+      "ALTER TABLE users RENAME full_name TO display_name;",
+      `ALTER TABLE ONLY users RENAME "Full Name" TO full_name;`,
+      "ALTER TABLE users DROP legacy_flag;",
+      "ALTER TABLE IF EXISTS users DROP IF EXISTS legacy_flag CASCADE;",
+      "ALTER TABLE users ALTER COLUMN a DROP DEFAULT, DROP b;",
+    ]) expect(rules(on + ddl), ddl).toEqual(["P13"]);
+    for (const ddl of [
+      "ALTER TABLE users RENAME CONSTRAINT a TO b;",
+      "ALTER TABLE users DROP CONSTRAINT a;",
+      "ALTER TABLE users DROP CONSTRAINT IF EXISTS a;",
+      "ALTER TABLE users ALTER COLUMN a DROP DEFAULT;",
+      "ALTER TABLE users ALTER a DROP NOT NULL;",
+      "ALTER TYPE mood RENAME VALUE 'sad' TO 'blue';",
+    ]) expect(rules(on + ddl), ddl).toEqual([]);
+  });
+
+  it("rewrites a rename without the word COLUMN, and leaves the rename of a constraint", () => {
+    expect(safeMigration("ALTER TABLE users RENAME full_name TO display_name;").sql).toContain("UPDATE users SET display_name = full_name;");
+    expect(safeMigration("ALTER TABLE users RENAME CONSTRAINT a TO b;").sql).toContain("\nALTER TABLE users RENAME CONSTRAINT a TO b;");
+  });
 });
 
 describe("lintMigration — P14: a lock-taking migration with no SET lock_timeout", () => {
